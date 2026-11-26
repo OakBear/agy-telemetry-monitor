@@ -1,0 +1,17 @@
+{
+  "command": "node",
+  "args": ["main.mjs"],
+  "restart_policy": "on-failure",
+  "display_name": "Telemetry Monitor",
+  "description": "Real-time Antigravity telemetry panel: context window usage, token generation speed (overall/stream tok/s & TTFT), cache hit rate analytics, model breakdown, and quota pools.",
+  "has_web_ui": true,
+  "ui_config": {
+    "views": [
+      {
+        "path": "/",
+        "entrypoint": "SIDECAR_UI_ENTRYPOINT_AUX_PANE",
+        "title": "Telemetry Monitor"
+      }
+    ]
+  }
+}

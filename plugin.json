@@ -1,0 +1,12 @@
+{
+  "name": "agy-telemetry-monitor",
+  "displayName": "Antigravity Telemetry Monitor",
+  "version": "1.0.0",
+  "description": "Native Antigravity auxiliary-pane frontend plugin for real-time context window usage, token generation speed (overall/stream tok/s & TTFT), cache hit rate analytics, per-model breakdown, and quota pools.",
+  "logo": "assets/logo.svg",
+  "suggestedPrompts": [
+    "/telemetry 打开遥测监控面板查看当前上下文用量与生成速度",
+    "查看近 7 天各模型的 Token 消耗与缓存命中率",
+    "检查当前 Gemini 与 Claude/GPT 额度池的 5 小时及周剩余额度"
+  ]
+}
