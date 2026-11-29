@@ -131,7 +131,6 @@ function fmtResetCountdown(iso) {
 }
 
 function resolveEffectiveLimit(nativeLimit) {
-  if (state.customContextLimitK > 0) return state.customContextLimitK * 1000;
   return nativeLimit > 0 ? nativeLimit : 512000;
 }
 
@@ -210,7 +209,7 @@ function renderContextBreakdown(bd) {
 function renderHomeQuota(quota) {
   const listEl = document.getElementById('home-quota-list');
   const hintEl = document.getElementById('home-quota-hint');
-  const pools = quota?.pools || [];
+  const pools = quota?.groups || quota?.pools || [];
 
   if (!pools.length) {
     listEl.innerHTML = `<div class="muted-xs">${escapeHtml(quota?.error || '暂无额度池数据')}</div>`;
@@ -218,20 +217,20 @@ function renderHomeQuota(quota) {
     return;
   }
 
-  listEl.innerHTML = pools.slice(0, 3).map((p) => {
+  listEl.innerHTML = pools.slice(0, 4).map((p) => {
     const w5 = p.fiveHour || p.shortWindow || null;
     const wk = p.weekly || p.longWindow || null;
-    const pct5 = w5 ? Math.round(Number(w5.remainingPercent ?? w5.percentRemaining ?? 0)) : null;
-    const pctW = wk ? Math.round(Number(wk.remainingPercent ?? wk.percentRemaining ?? 0)) : null;
+    const pct5 = w5 ? Number(w5.remainingPercent ?? w5.percentRemaining ?? 0) : null;
+    const pctW = wk ? Number(wk.remainingPercent ?? wk.percentRemaining ?? 0) : null;
     const barPct = pct5 !== null ? pct5 : (pctW !== null ? pctW : 0);
     const resetStr = fmtResetCountdown(w5?.resetTime || wk?.resetTime);
     return `
       <div class="hq-row">
         <div class="hq-top">
-          <span class="hq-name">${escapeHtml(p.label || p.name || 'Quota Pool')}</span>
+          <span class="hq-name">${escapeHtml(p.shortName || p.displayName || p.label || p.name || 'Quota Pool')}</span>
           <span class="hq-vals">
-            ${pct5 !== null ? `<span>5h <b>${pct5}%</b></span>` : ''}
-            ${pctW !== null ? `<span>周 <b>${pctW}%</b></span>` : ''}
+            ${pct5 !== null ? `<span>5h <b>${pct5.toFixed(1).replace(/\.0$/, '')}%</b></span>` : ''}
+            ${pctW !== null ? `<span>周 <b>${pctW.toFixed(1).replace(/\.0$/, '')}%</b></span>` : ''}
             ${resetStr ? `<span>${escapeHtml(resetStr)}</span>` : ''}
           </span>
         </div>
@@ -261,7 +260,6 @@ function renderOverview(data) {
   bodyEl.hidden = false;
 
   const latest = tel.latest;
-  const cum = tel.cumulative || {};
   const effLimit = resolveEffectiveLimit(latest.contextLimit);
   const pct = effLimit > 0 ? Math.min(100, (latest.contextUsed / effLimit) * 100) : 0;
   const peakUsed = Math.max(latest.contextUsed, ...((tel.turns || []).map((t) => t.contextUsed || 0)));
@@ -281,25 +279,11 @@ function renderOverview(data) {
   document.getElementById('ctx-peak').textContent = fmtAlwaysK(peakUsed);
   document.getElementById('ctx-remaining').textContent = `余 ${fmtAlwaysK(remaining)}`;
   document.getElementById('ctx-compacted-tag').hidden = !latest.compacted;
-  document.getElementById('btn-edit-ctx-limit').textContent =
-    state.customContextLimitK > 0
-      ? `${state.customContextLimitK}K ✎`
-      : `原生 ${fmtAlwaysK(effLimit, { wholeIfExact: true })} ✎`;
 
-  // 2. Context Breakdown
-  renderContextBreakdown(tel.contextBreakdown);
-
-  // 3. Cache
-  document.getElementById('cache-turn-pct').textContent = `${Number(latest.cacheHitRate || 0).toFixed(1)}%`;
-  document.getElementById('cache-cum-pct').textContent = `${Number(cum.cacheHitRate || 0).toFixed(1)}%`;
-  document.getElementById('cache-turn-read').textContent = fmtCompact(latest.cacheReadTokens || 0);
-  document.getElementById('cache-turn-new').textContent = fmtCompact(latest.inputTokens || 0);
-  document.getElementById('cache-ratio-meta').textContent = `累计读 ${fmtCompact(cum.cacheReadTokens || 0)}`;
-
-  // 4. Inline Quota
+  // 2. Inline Quota
   renderHomeQuota(data.quota);
 
-  // 5. Recent Steps (last 6 steps with HH:MM:SS)
+  // 3. Recent Steps (last 6 steps with HH:MM:SS)
   const recent = [...(tel.turns || [])].reverse().slice(0, 6);
   const tbody = document.getElementById('home-turns-tbody');
   tbody.innerHTML = recent.map((t) => {
@@ -315,6 +299,9 @@ function renderOverview(data) {
       </tr>
     `;
   }).join('') || '<tr><td colspan="6" style="text-align:center;color:var(--muted-fg)">暂无步骤记录</td></tr>';
+
+  // 4. Context Breakdown (bottom)
+  renderContextBreakdown(tel.contextBreakdown);
 }
 
 /* ==================== RENDER: CALLS & DIAGNOSTICS TAB ==================== */
@@ -549,10 +536,11 @@ function renderModelDetail(detail) {
 function renderQuotaTab(quota) {
   const listEl = document.getElementById('quota-pools-list');
   const metaEl = document.getElementById('quota-meta-line');
-  const pools = quota?.pools || [];
+  const pools = quota?.groups || quota?.pools || [];
 
-  if (quota?.fetchedAt) {
-    metaEl.textContent = `最近同步：${fmtTime(quota.fetchedAt)}${quota.cached ? '（缓存）' : ''}`;
+  const ts = quota?.updatedAt || quota?.fetchedAt;
+  if (ts) {
+    metaEl.textContent = `最近同步：${fmtTime(ts)}`;
   }
 
   if (!pools.length) {
@@ -564,23 +552,24 @@ function renderQuotaTab(quota) {
     const windows = [];
     if (p.fiveHour || p.shortWindow) {
       const w = p.fiveHour || p.shortWindow;
-      windows.push({ label: '5 小时滑动窗口', pct: Math.round(Number(w.remainingPercent ?? w.percentRemaining ?? 0)), reset: w.resetTime });
+      windows.push({ label: '5 小时滑动窗口', pct: Number(w.remainingPercent ?? w.percentRemaining ?? 0), reset: w.resetTime });
     }
     if (p.weekly || p.longWindow) {
       const w = p.weekly || p.longWindow;
-      windows.push({ label: '周额度池', pct: Math.round(Number(w.remainingPercent ?? w.percentRemaining ?? 0)), reset: w.resetTime });
+      windows.push({ label: '周额度池', pct: Number(w.remainingPercent ?? w.percentRemaining ?? 0), reset: w.resetTime });
     }
     return `
       <div class="quota-pool">
         <div class="quota-pool-head">
-          <span>${escapeHtml(p.label || p.name || 'Quota Pool')}</span>
+          <span>${escapeHtml(p.displayName || p.shortName || p.label || p.name || 'Quota Pool')}</span>
           <span class="muted-xs">${escapeHtml(p.tier || '')}</span>
         </div>
+        ${p.modelsSummary ? `<div class="muted-xs" style="margin-bottom:2px;">${escapeHtml(p.modelsSummary)}</div>` : ''}
         ${windows.map((w) => `
           <div class="quota-win">
             <div class="quota-win-row">
               <span>${w.label}</span>
-              <span><b>${w.pct}%</b>${w.reset ? ` · ${fmtResetCountdown(w.reset)}后重置` : ''}</span>
+              <span><b>${w.pct.toFixed(1).replace(/\.0$/, '')}%</b>${w.reset ? ` · ${fmtResetCountdown(w.reset)}后重置` : ''}</span>
             </div>
             <div class="bar-track">
               <div class="bar-fill" style="width:${Math.max(0, Math.min(100, w.pct))}%;background:${colorForQuotaPct(w.pct)}"></div>
@@ -763,32 +752,6 @@ function initEvents() {
       state.selectedConversationId = state.hostConversationId;
       void fetchLive();
     }
-  });
-
-  // Context Limit Editor
-  const editor = document.getElementById('ctx-limit-editor');
-  const inputK = document.getElementById('input-ctx-limit-k');
-  document.getElementById('btn-edit-ctx-limit').addEventListener('click', () => {
-    editor.hidden = !editor.hidden;
-    if (!editor.hidden) {
-      inputK.value = state.customContextLimitK > 0 ? String(state.customContextLimitK) : '';
-      inputK.focus();
-    }
-  });
-  document.getElementById('btn-save-ctx-limit').addEventListener('click', () => {
-    const v = Number(inputK.value);
-    if (Number.isFinite(v) && v >= 10) {
-      state.customContextLimitK = Math.round(v);
-      saveCustomContextLimitK(state.customContextLimitK);
-      editor.hidden = true;
-      if (state.liveData) renderOverview(state.liveData);
-    }
-  });
-  document.getElementById('btn-reset-ctx-limit').addEventListener('click', () => {
-    state.customContextLimitK = 0;
-    saveCustomContextLimitK(0);
-    editor.hidden = true;
-    if (state.liveData) renderOverview(state.liveData);
   });
 
   // Calls tab: spark metric & filters & sorting

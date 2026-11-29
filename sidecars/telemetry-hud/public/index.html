@@ -56,14 +56,7 @@
               <span class="card-label">上下文窗口</span>
               <div class="head-right">
                 <span class="tag tag-compact" id="ctx-compacted-tag" hidden>已压缩</span>
-                <button type="button" class="limit-btn" id="btn-edit-ctx-limit" title="点击修改监控上限 (K)">512K ✎</button>
               </div>
-            </div>
-            <div class="ctx-limit-editor" id="ctx-limit-editor" hidden>
-              <input type="number" id="input-ctx-limit-k" class="limit-input" min="10" max="2000" step="10" placeholder="512" />
-              <span class="muted-xs">K</span>
-              <button type="button" class="limit-act-btn primary" id="btn-save-ctx-limit">确定</button>
-              <button type="button" class="limit-act-btn" id="btn-reset-ctx-limit" title="恢复模型原生上限">原生</button>
             </div>
             <div class="ctx-primary-row">
               <div class="ctx-main-val">
@@ -82,43 +75,7 @@
             </div>
           </div>
 
-          <!-- 2. Context Breakdown (10-category stacked bar) -->
-          <div class="card" id="breakdown-card">
-            <div class="card-head">
-              <span class="card-label">上下文构成</span>
-              <span class="muted-xs" id="breakdown-total">--</span>
-            </div>
-            <div class="seg-bar" id="breakdown-bar"></div>
-            <div class="seg-legend" id="breakdown-legend"></div>
-          </div>
-
-          <!-- 3. Cache -->
-          <div class="card">
-            <div class="card-head">
-              <span class="card-label">缓存命中</span>
-              <span class="muted-xs" id="cache-ratio-meta">--</span>
-            </div>
-            <div class="cache-grid">
-              <div class="kv-box">
-                <span class="kv-lbl">本轮命中</span>
-                <span class="kv-val ok" id="cache-turn-pct">--</span>
-              </div>
-              <div class="kv-box">
-                <span class="kv-lbl">会话累计</span>
-                <span class="kv-val" id="cache-cum-pct">--</span>
-              </div>
-              <div class="kv-box">
-                <span class="kv-lbl">本轮缓存读</span>
-                <span class="kv-val" id="cache-turn-read">--</span>
-              </div>
-              <div class="kv-box">
-                <span class="kv-lbl">本轮新输入</span>
-                <span class="kv-val" id="cache-turn-new">--</span>
-              </div>
-            </div>
-          </div>
-
-          <!-- 4. Inline Quota Strip -->
+          <!-- 2. Inline Quota Strip -->
           <div class="card clickable-card" id="home-quota-card" title="点击查看额度池详情">
             <div class="card-head">
               <span class="card-label">额度</span>
@@ -129,7 +86,7 @@
             </div>
           </div>
 
-          <!-- 5. Recent Steps with Timestamps -->
+          <!-- 3. Recent Steps with Timestamps -->
           <div class="card">
             <div class="card-head">
               <span class="card-label">最近步骤</span>
@@ -150,6 +107,16 @@
                 <tbody id="home-turns-tbody"></tbody>
               </table>
             </div>
+          </div>
+
+          <!-- 4. Context Breakdown (10-category stacked bar, at bottom) -->
+          <div class="card" id="breakdown-card">
+            <div class="card-head">
+              <span class="card-label">上下文构成</span>
+              <span class="muted-xs" id="breakdown-total">--</span>
+            </div>
+            <div class="seg-bar" id="breakdown-bar"></div>
+            <div class="seg-legend" id="breakdown-legend"></div>
           </div>
         </div>
       </section>
