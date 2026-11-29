@@ -1,7 +1,7 @@
 {
   "name": "agy-telemetry-monitor",
   "displayName": "Antigravity Telemetry Monitor",
-  "version": "1.0.0",
+  "version": "2.0.0",
   "description": "Native Antigravity auxiliary-pane frontend plugin for real-time context window usage, token generation speed (overall/stream tok/s & TTFT), cache hit rate analytics, per-model breakdown, and quota pools.",
   "logo": "assets/logo.svg",
   "suggestedPrompts": [

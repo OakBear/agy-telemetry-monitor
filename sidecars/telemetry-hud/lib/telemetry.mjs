@@ -3,6 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { getDbSignature, querySqliteReadOnly } from './sqlite-bridge.mjs';
 import { BRAIN_DIRS, findTranscriptPath } from './catalog.mjs';
+import { estimateTokenCost } from './pricing.mjs';
 
 const HOME = os.homedir();
 const CONV_DB_DIRS = [
@@ -68,10 +69,139 @@ function parseProtoTimestampOrDuration(buf) {
   return sec + nanos / 1e9;
 }
 
+const PROTO_TOKEN_TYPES = {
+  1: 'TOKEN_TYPE_SYSTEM_PROMPT',
+  2: 'TOKEN_TYPE_TOOLS',
+  3: 'TOKEN_TYPE_RULES',
+  4: 'TOKEN_TYPE_MCP_TOOLS',
+  5: 'TOKEN_TYPE_SKILLS',
+  6: 'TOKEN_TYPE_SUBAGENTS',
+  7: 'TOKEN_TYPE_CHAT_MESSAGES',
+  8: 'TOKEN_TYPE_WORKFLOWS',
+  9: 'TOKEN_TYPE_PLUGINS',
+  10: 'TOKEN_TYPE_FLOWS',
+};
+
+function decodeStringField(buf) {
+  return Buffer.isBuffer(buf) ? buf.toString('utf8') : '';
+}
+
+function decodeChildTokenGroup(buf, depth = 0) {
+  if (!Buffer.isBuffer(buf)) return null;
+  const f = parseProtoFields(buf);
+  const name = decodeStringField(f[1]?.[0]);
+  const type = PROTO_TOKEN_TYPES[f[2]?.[0]] || '';
+  const numTokens =
+    typeof f[3]?.[0] === 'number'
+      ? f[3][0]
+      : typeof f[4]?.[0] === 'number'
+        ? f[4][0]
+        : 0;
+  const children = [];
+  if (depth < 2 && Array.isArray(f[5])) {
+    for (const childBuf of f[5]) {
+      const c = decodeChildTokenGroup(childBuf, depth + 1);
+      if (c) children.push(c);
+    }
+  }
+  return { name, type, numTokens: Math.max(0, numTokens), children };
+}
+
+function decodeTopTokenGroup(buf) {
+  if (!Buffer.isBuffer(buf)) return null;
+  const f = parseProtoFields(buf);
+  const name = decodeStringField(f[1]?.[0]);
+  const type = PROTO_TOKEN_TYPES[f[2]?.[0]] || '';
+  const numTokens = typeof f[4]?.[0] === 'number' ? f[4][0] : 0;
+  const children = [];
+  if (Array.isArray(f[5])) {
+    for (const childBuf of f[5]) {
+      const c = decodeChildTokenGroup(childBuf, 0);
+      if (c) children.push(c);
+    }
+  }
+  return { name, type, numTokens: Math.max(0, numTokens), children };
+}
+
+function classifyBreakdownGroups(groups, declaredTotal = 0) {
+  const ch = {
+    systemPrompt: 0,
+    userRules: 0,
+    skills: 0,
+    systemTools: 0,
+    mcpTools: 0,
+    checkpoint: 0,
+    userInput: 0,
+    assistant: 0,
+    subagent: 0,
+    toolResults: 0,
+  };
+
+  const classifyByName = (name, type) => {
+    const n = String(name || '').toLowerCase();
+    if (type === 'TOKEN_TYPE_MCP_TOOLS' || n.includes('mcp')) return 'mcpTools';
+    if (type === 'TOKEN_TYPE_SKILLS' || n.includes('skill')) return 'skills';
+    if (type === 'TOKEN_TYPE_RULES' || n.includes('rule') || n.includes('agents.md') || n.includes('gemini.md')) return 'userRules';
+    if (type === 'TOKEN_TYPE_SUBAGENTS' || n.includes('subagent') || n.includes('swarm')) return 'subagent';
+    if (n.includes('checkpoint') || n.includes('compact') || n.includes('summary')) return 'checkpoint';
+    if (n.includes('tool_response') || n.includes('tool response') || n.includes('tool_result') || n.includes('tool result') || n.includes('function_response')) return 'toolResults';
+    if (type === 'TOKEN_TYPE_TOOLS' || n.includes('tool') || n.includes('function_decl')) return 'systemTools';
+    if (n.includes('assistant') || n.includes('model') || n.includes('planner') || n.includes('response') || n.includes('thought')) return 'assistant';
+    if (n.includes('user')) return 'userInput';
+    return 'systemPrompt';
+  };
+
+  for (const g of groups) {
+    const gTokens = Math.max(0, Number(g.numTokens || 0));
+    const gType = g.type || '';
+    const gName = String(g.name || '').toLowerCase();
+
+    if (g.children && g.children.length > 0) {
+      let childSum = 0;
+      for (const c of g.children) {
+        const tok = Math.max(0, Number(c.numTokens || 0));
+        childSum += tok;
+        if (gType === 'TOKEN_TYPE_TOOLS') {
+          const bucket = classifyByName(c.name, c.type) === 'mcpTools' ? 'mcpTools' : 'systemTools';
+          ch[bucket] += tok;
+        } else if (gType === 'TOKEN_TYPE_CHAT_MESSAGES' || gName.includes('message')) {
+          const cn = String(c.name || '').toLowerCase();
+          if (cn.includes('checkpoint') || cn.includes('compact')) ch.checkpoint += tok;
+          else if (cn.includes('subagent') || cn.includes('swarm')) ch.subagent += tok;
+          else if (cn.includes('tool') || cn.includes('function')) ch.toolResults += tok;
+          else if (cn.includes('assistant') || cn.includes('model') || cn.includes('planner')) ch.assistant += tok;
+          else ch.userInput += tok;
+        } else {
+          ch[classifyByName(c.name, c.type || gType)] += tok;
+        }
+      }
+      if (gTokens > childSum) {
+        const rem = gTokens - childSum;
+        if (gType === 'TOKEN_TYPE_CHAT_MESSAGES' || gName.includes('message')) {
+          ch.userInput += rem;
+        } else {
+          ch[classifyByName(g.name, gType)] += rem;
+        }
+      }
+    } else if (gType === 'TOKEN_TYPE_CHAT_MESSAGES' || gName.includes('message')) {
+      ch.userInput += gTokens;
+    } else {
+      ch[classifyByName(g.name, gType)] += gTokens;
+    }
+  }
+
+  const sum = Object.values(ch).reduce((a, b) => a + b, 0);
+  if (sum <= 0) return null;
+  return {
+    totalTokens: Math.max(sum, Number(declaredTotal || 0)),
+    channels: ch,
+  };
+}
+
 /**
- * Decode `gen_metadata.data` protobuf for exact context window usage & limit.
+ * Decode `gen_metadata.data` protobuf for exact context window usage, limit, and optional 10-category tokenBreakdown.
  */
-export function decodeGenMetadataBlob(genBuf) {
+export function decodeGenMetadataBlob(genBuf, { includeBreakdown = false } = {}) {
   if (!Buffer.isBuffer(genBuf) || genBuf.length === 0) return null;
   const root = parseProtoFields(genBuf);
   const m1Buf = root[1]?.[0];
@@ -80,6 +210,7 @@ export function decodeGenMetadataBlob(genBuf) {
 
   let contextUsed = 0;
   let contextLimit = 0;
+  let contextBreakdown = null;
 
   const m9Buf = m1[9]?.[0];
   if (Buffer.isBuffer(m9Buf)) {
@@ -89,6 +220,20 @@ export function decodeGenMetadataBlob(genBuf) {
       const m10 = parseProtoFields(m10Buf);
       if (typeof m10[1]?.[0] === 'number') contextUsed = m10[1][0];
       if (typeof m10[4]?.[0] === 'number') contextLimit = m10[4][0];
+      if (includeBreakdown && Buffer.isBuffer(m10[3]?.[0])) {
+        const tb = parseProtoFields(m10[3][0]);
+        const declaredTotal = typeof tb[2]?.[0] === 'number' ? tb[2][0] : 0;
+        const groups = [];
+        if (Array.isArray(tb[1])) {
+          for (const gBuf of tb[1]) {
+            const g = decodeTopTokenGroup(gBuf);
+            if (g) groups.push(g);
+          }
+        }
+        if (groups.length > 0) {
+          contextBreakdown = classifyBreakdownGroups(groups, declaredTotal);
+        }
+      }
     }
   }
 
@@ -102,8 +247,8 @@ export function decodeGenMetadataBlob(genBuf) {
     if (typeof m4[3]?.[0] === 'number') outTokens = m4[3][0];
   }
 
-  if (!contextUsed && !contextLimit && !outTokens) return null;
-  return { contextUsed, contextLimit, ttftDur, streamDur, outTokens };
+  if (!contextUsed && !contextLimit && !outTokens && !contextBreakdown) return null;
+  return { contextUsed, contextLimit, ttftDur, streamDur, outTokens, contextBreakdown };
 }
 
 /**
@@ -374,8 +519,10 @@ export async function readConversationTelemetry(conversationId) {
   let latest = null;
   let source = 'transcript';
 
+  let contextBreakdown = null;
+
   if (dbPath) {
-    const [stepRows, genRows] = await Promise.all([
+    const [stepRows, genRows, latestGenRows] = await Promise.all([
       querySqliteReadOnly(
         dbPath,
         'SELECT idx, step_type, metadata FROM steps WHERE (metadata IS NOT NULL AND length(metadata) > 40) OR step_type = 23 ORDER BY idx ASC',
@@ -386,7 +533,22 @@ export async function readConversationTelemetry(conversationId) {
         'SELECT idx, data FROM gen_metadata WHERE data IS NOT NULL AND length(data) < 60000 ORDER BY idx ASC',
         { blobColumns: ['data'] }
       ),
+      querySqliteReadOnly(
+        dbPath,
+        'SELECT idx, data FROM gen_metadata WHERE data IS NOT NULL ORDER BY idx DESC LIMIT 5',
+        { blobColumns: ['data'] }
+      ),
     ]);
+
+    for (const lg of latestGenRows) {
+      const buf = Buffer.isBuffer(lg.data) ? lg.data : null;
+      if (!buf) continue;
+      const parsed = decodeGenMetadataBlob(buf, { includeBreakdown: true });
+      if (parsed?.contextBreakdown) {
+        contextBreakdown = parsed.contextBreakdown;
+        break;
+      }
+    }
 
     const parsedGens = [];
     for (const g of genRows) {
@@ -495,11 +657,14 @@ export async function readConversationTelemetry(conversationId) {
     }
   }
 
-  // Aggregate conversation cumulative metrics
+  // Aggregate conversation cumulative metrics + estimated USD cost/savings
+  const activeModel = supplement.activeModel || 'Unknown';
   let sumInput = 0;
   let sumCache = 0;
   let sumOutput = 0;
   let sumThinking = 0;
+  let sumCostUsd = 0;
+  let sumCacheSavedUsd = 0;
   let speedCount = 0;
   let speedSum = 0;
   let ttftCount = 0;
@@ -510,8 +675,21 @@ export async function readConversationTelemetry(conversationId) {
   for (const t of turns) {
     if (t.compacted) {
       compactions += 1;
+      t.costUsd = 0;
+      t.cacheSavedUsd = 0;
       continue;
     }
+    const { costUsd, cacheSavedUsd } = estimateTokenCost({
+      model: t.model || activeModel,
+      inputTokens: t.inputTokens || 0,
+      cacheReadTokens: t.cacheReadTokens || 0,
+      outputTokens: t.outputTokens || 0,
+    });
+    t.costUsd = costUsd;
+    t.cacheSavedUsd = cacheSavedUsd;
+    sumCostUsd += costUsd;
+    sumCacheSavedUsd += cacheSavedUsd;
+
     sumInput += t.inputTokens || 0;
     sumCache += t.cacheReadTokens || 0;
     sumOutput += t.outputTokens || 0;
@@ -542,15 +720,18 @@ export async function readConversationTelemetry(conversationId) {
     avgOverallTokPerSec: speedCount > 0 ? Number((speedSum / speedCount).toFixed(1)) : 0,
     avgTtftSec: ttftCount > 0 ? Number((ttftSum / ttftCount).toFixed(2)) : 0,
     peakContextPercent: Number(peakContextPercent.toFixed(1)),
+    costUsd: Number(sumCostUsd.toFixed(4)),
+    cacheSavedUsd: Number(sumCacheSavedUsd.toFixed(4)),
   };
 
   const result = {
     conversationId,
     source,
-    activeModel: supplement.activeModel || 'Unknown',
+    activeModel,
     latest,
+    contextBreakdown,
     cumulative,
-    turns: turns.slice(-40),
+    turns: turns.slice(-80),
     swarmMembers: supplement.swarmMembers,
     updatedAt: Date.now(),
   };

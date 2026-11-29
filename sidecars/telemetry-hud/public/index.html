@@ -30,309 +30,323 @@
       </div>
 
       <nav class="tabs" role="tablist">
-        <button type="button" class="tab-btn active" data-tab="live" role="tab" aria-selected="true">实时遥测</button>
-        <button type="button" class="tab-btn" data-tab="analytics" role="tab" aria-selected="false">用量与缓存</button>
-        <button type="button" class="tab-btn" data-tab="quota" role="tab" aria-selected="false">额度池</button>
+        <button type="button" class="tab-btn active" data-tab="overview" role="tab" aria-selected="true">概览</button>
+        <button type="button" class="tab-btn" data-tab="calls" role="tab" aria-selected="false">明细</button>
+        <button type="button" class="tab-btn" data-tab="analytics" role="tab" aria-selected="false">统计</button>
+        <button type="button" class="tab-btn" data-tab="quota" role="tab" aria-selected="false">额度</button>
       </nav>
     </header>
 
     <main class="content" id="main-content">
-      <!-- TAB 1: LIVE TELEMETRY -->
-      <section id="tab-live" class="tab-panel active">
+      <!-- TAB 1: ULTRA-CLEAN OVERVIEW (ONLY Context Window, Context Breakdown, Cache, Quota, Recent Steps) -->
+      <section id="tab-overview" class="tab-panel active">
         <div class="convo-bar">
           <select id="convo-select" class="convo-select" aria-label="选择会话"></select>
-          <button type="button" class="mini-btn" id="btn-follow-host" title="跟随当前打开的对话" hidden>跟随当前</button>
+          <button type="button" class="mini-btn" id="btn-follow-host" title="跟随当前打开的对话" hidden>跟随</button>
         </div>
 
         <div id="live-empty" class="empty-card" hidden>
           等待当前会话产生遥测数据…
         </div>
 
-        <div id="live-body">
-          <!-- Hero Metrics: Context Ring + Speed & Cache -->
-          <div class="hero-grid">
-            <div class="card context-card">
-              <div class="card-head">
-                <span class="card-label">上下文窗口</span>
-                <div class="ctx-head-right">
-                  <span class="tag tag-compact" id="ctx-compacted-tag" hidden>已压缩</span>
-                  <button type="button" class="limit-btn" id="btn-edit-ctx-limit" title="点击修改监控上限 (K)">512K ✎</button>
-                </div>
-              </div>
-              <div class="ctx-limit-editor" id="ctx-limit-editor" hidden>
-                <input type="number" id="input-ctx-limit-k" class="limit-input" min="10" max="2000" step="10" placeholder="512" />
-                <span class="muted-xs">K</span>
-                <button type="button" class="limit-act-btn primary" id="btn-save-ctx-limit">确定</button>
-                <button type="button" class="limit-act-btn" id="btn-reset-ctx-limit" title="恢复模型原生上限">原生</button>
-              </div>
-              <div class="ring-wrap">
-                <svg class="ring-svg" viewBox="0 0 100 100" aria-hidden="true">
-                  <circle class="ring-track" cx="50" cy="50" r="40" />
-                  <circle class="ring-fill" id="ctx-ring-fill" cx="50" cy="50" r="40" />
-                </svg>
-                <div class="ring-center">
-                  <div class="ring-pct" id="ctx-used-k">0K</div>
-                  <div class="ring-sub" id="ctx-limit-k">/ 512K</div>
-                </div>
-              </div>
-              <div class="context-foot">
-                <span>峰值 <b id="ctx-peak">0K</b></span>
-                <span id="ctx-remaining">余 512K</span>
-              </div>
-            </div>
-
-            <div class="card speed-card">
-              <div class="card-head">
-                <span class="card-label">生成速度 & 延迟</span>
-                <span class="muted-xs" id="live-source-tag">--</span>
-              </div>
-              <div class="speed-primary">
-                <span class="big-num" id="speed-overall">--</span>
-                <span class="big-unit">tok/s</span>
-                <span class="speed-badge" id="speed-stream-badge">流式 --</span>
-              </div>
-              <div class="metric-pairs">
-                <div class="metric-pair" title="Time To First Token：从请求发出到模型吐出第一个 Token 的等待耗时">
-                  <span class="pair-lbl">首字延迟 TTFT</span>
-                  <span class="pair-val" id="metric-ttft">--</span>
-                </div>
-                <div class="metric-pair">
-                  <span class="pair-lbl">本轮缓存命中</span>
-                  <span class="pair-val" id="metric-turn-cache">--</span>
-                </div>
-                <div class="metric-pair">
-                  <span class="pair-lbl">本轮输出 Token</span>
-                  <span class="pair-val" id="metric-turn-out">--</span>
-                </div>
-                <div class="metric-pair">
-                  <span class="pair-lbl">思考 / 可见</span>
-                  <span class="pair-val" id="metric-think-vis">--</span>
-                </div>
-              </div>
-            </div>
-          </div>
-
-          <!-- Cumulative Conversation Strip -->
-          <div class="card cumulative-card">
-            <div class="card-head">
-              <span class="card-label">本会话累计统计</span>
-              <span class="muted-xs" id="cum-turns-label">0 轮</span>
-            </div>
-            <div class="cum-grid">
-              <div class="cum-item">
-                <span class="cum-lbl">累计缓存读取</span>
-                <span class="cum-val" id="cum-cache-tok">--</span>
-              </div>
-              <div class="cum-item">
-                <span class="cum-lbl">均速 / 均TTFT</span>
-                <span class="cum-val" id="cum-avg-speed">--</span>
-              </div>
-              <div class="cum-item">
-                <span class="cum-lbl">新输入</span>
-                <span class="cum-val" id="cum-in-tok">--</span>
-              </div>
-              <div class="cum-item">
-                <span class="cum-lbl">总输出</span>
-                <span class="cum-val" id="cum-out-tok">--</span>
-              </div>
-            </div>
-          </div>
-
-          <!-- Interactive Per-Turn Sparkline -->
+        <div id="live-body" class="stack">
+          <!-- 1. Context Window -->
           <div class="card">
             <div class="card-head">
-              <span class="card-label">逐轮趋势</span>
-              <div class="seg-group" id="spark-metric-tabs">
-                <button type="button" class="seg-btn active" data-metric="contextUsed">上下文</button>
-                <button type="button" class="seg-btn" data-metric="overallTokPerSec">速度</button>
-                <button type="button" class="seg-btn" data-metric="cacheReadTokens">缓存</button>
-                <button type="button" class="seg-btn" data-metric="ttftSec" title="首字延迟 (Time To First Token)">TTFT</button>
+              <span class="card-label">上下文窗口</span>
+              <div class="head-right">
+                <span class="tag tag-compact" id="ctx-compacted-tag" hidden>已压缩</span>
+                <button type="button" class="limit-btn" id="btn-edit-ctx-limit" title="点击修改监控上限 (K)">512K ✎</button>
               </div>
             </div>
-            <div class="spark-readout" id="spark-readout">悬停柱条查看单轮明细</div>
-            <div class="spark-chart" id="spark-chart"></div>
+            <div class="ctx-limit-editor" id="ctx-limit-editor" hidden>
+              <input type="number" id="input-ctx-limit-k" class="limit-input" min="10" max="2000" step="10" placeholder="512" />
+              <span class="muted-xs">K</span>
+              <button type="button" class="limit-act-btn primary" id="btn-save-ctx-limit">确定</button>
+              <button type="button" class="limit-act-btn" id="btn-reset-ctx-limit" title="恢复模型原生上限">原生</button>
+            </div>
+            <div class="ctx-primary-row">
+              <div class="ctx-main-val">
+                <span class="ctx-used" id="ctx-used-k">0K</span>
+                <span class="ctx-sep">/</span>
+                <span class="ctx-limit" id="ctx-limit-k">512K</span>
+              </div>
+              <span class="ctx-pct-badge" id="ctx-pct-badge">0%</span>
+            </div>
+            <div class="bar-track lg">
+              <div class="bar-fill" id="ctx-bar-fill" style="width: 0%"></div>
+            </div>
+            <div class="meta-foot">
+              <span>峰值 <b id="ctx-peak">0K</b></span>
+              <span id="ctx-remaining">余 512K</span>
+            </div>
           </div>
 
-          <!-- Active Subagents / Swarm (only shown when non-empty) -->
-          <div class="card" id="swarm-card" hidden>
+          <!-- 2. Context Breakdown (10-category stacked bar) -->
+          <div class="card" id="breakdown-card">
             <div class="card-head">
-              <span class="card-label">协作子代理 / Swarm</span>
-              <span class="muted-xs" id="swarm-count">0</span>
+              <span class="card-label">上下文构成</span>
+              <span class="muted-xs" id="breakdown-total">--</span>
             </div>
-            <div class="swarm-list" id="swarm-list"></div>
+            <div class="seg-bar" id="breakdown-bar"></div>
+            <div class="seg-legend" id="breakdown-legend"></div>
           </div>
 
-          <!-- Active Quota Mini Strip -->
-          <div class="card quota-mini-card" id="live-quota-card" hidden>
+          <!-- 3. Cache -->
+          <div class="card">
             <div class="card-head">
-              <span class="card-label">额度快览</span>
-              <button type="button" class="link-btn" id="btn-goto-quota">全部额度池 ›</button>
+              <span class="card-label">缓存命中</span>
+              <span class="muted-xs" id="cache-ratio-meta">--</span>
             </div>
-            <div id="live-quota-rows" class="quota-mini-rows"></div>
+            <div class="cache-grid">
+              <div class="kv-box">
+                <span class="kv-lbl">本轮命中</span>
+                <span class="kv-val ok" id="cache-turn-pct">--</span>
+              </div>
+              <div class="kv-box">
+                <span class="kv-lbl">会话累计</span>
+                <span class="kv-val" id="cache-cum-pct">--</span>
+              </div>
+              <div class="kv-box">
+                <span class="kv-lbl">本轮缓存读</span>
+                <span class="kv-val" id="cache-turn-read">--</span>
+              </div>
+              <div class="kv-box">
+                <span class="kv-lbl">本轮新输入</span>
+                <span class="kv-val" id="cache-turn-new">--</span>
+              </div>
+            </div>
           </div>
 
-          <!-- Recent Turns Compact Table -->
-          <div class="card dense-card">
+          <!-- 4. Inline Quota Strip -->
+          <div class="card clickable-card" id="home-quota-card" title="点击查看额度池详情">
             <div class="card-head">
-              <span class="card-label">最近调用轮次</span>
-              <span class="muted-xs" id="turns-table-count">0 轮</span>
+              <span class="card-label">额度</span>
+              <span class="muted-xs" id="home-quota-hint">详情 →</span>
             </div>
-            <div class="table-wrap dense-table-wrap">
-              <table class="data-table dense-table">
+            <div class="home-quota-list" id="home-quota-list">
+              <div class="muted-xs">读取额度中…</div>
+            </div>
+          </div>
+
+          <!-- 5. Recent Steps with Timestamps -->
+          <div class="card">
+            <div class="card-head">
+              <span class="card-label">最近步骤</span>
+              <button type="button" class="link-btn" id="btn-goto-calls">全部明细 →</button>
+            </div>
+            <div class="table-wrap">
+              <table class="turns-table">
                 <thead>
                   <tr>
                     <th>#</th>
                     <th>时间</th>
-                    <th class="num">上下文</th>
-                    <th class="num">速度</th>
-                    <th class="num" title="首字延迟 (Time To First Token): 请求发出到首个 Token 返回的耗时">TTFT</th>
-                    <th class="num">缓存</th>
-                    <th class="num">输出</th>
+                    <th>上下文</th>
+                    <th>缓存</th>
+                    <th>速度</th>
+                    <th>TTFT</th>
                   </tr>
                 </thead>
-                <tbody id="turns-tbody"></tbody>
+                <tbody id="home-turns-tbody"></tbody>
               </table>
             </div>
           </div>
         </div>
       </section>
 
-      <!-- TAB 2: ANALYTICS & CACHE -->
-      <section id="tab-analytics" class="tab-panel">
-        <div class="range-bar">
-          <div class="seg-group" id="preset-tabs">
-            <button type="button" class="seg-btn" data-preset="today">今日</button>
-            <button type="button" class="seg-btn active" data-preset="7d">近 7 天</button>
-            <button type="button" class="seg-btn" data-preset="30d">近 30 天</button>
-            <button type="button" class="seg-btn" data-preset="all">全部</button>
-            <button type="button" class="seg-btn" data-preset="custom">自定义</button>
+      <!-- TAB 2: CALLS & DIAGNOSTICS (Full turn table, chart, filters, sorting) -->
+      <section id="tab-calls" class="tab-panel">
+        <div class="kpi-row-4">
+          <div class="kpi-mini">
+            <span class="kpi-lbl">综合速率</span>
+            <span class="kpi-val" id="calls-speed">--</span>
+            <span class="kpi-sub" id="calls-stream">流式 --</span>
           </div>
-          <span class="date-span" id="stats-date-span"></span>
+          <div class="kpi-mini">
+            <span class="kpi-lbl">平均 TTFT</span>
+            <span class="kpi-val" id="calls-ttft">--</span>
+            <span class="kpi-sub" id="calls-turns">0 轮</span>
+          </div>
+          <div class="kpi-mini">
+            <span class="kpi-lbl">本会话费用</span>
+            <span class="kpi-val" id="calls-cost">--</span>
+            <span class="kpi-sub ok" id="calls-saved">省 --</span>
+          </div>
+          <div class="kpi-mini">
+            <span class="kpi-lbl">累计 Token</span>
+            <span class="kpi-val" id="calls-total-tok">--</span>
+            <span class="kpi-sub" id="calls-think">思考 --</span>
+          </div>
         </div>
 
-        <div class="custom-dates" id="custom-dates-row" hidden>
+        <div class="card">
+          <div class="card-head">
+            <span class="card-label">逐轮趋势</span>
+            <div class="seg-tabs" id="spark-metric-tabs">
+              <button type="button" class="seg-btn active" data-metric="contextUsed">上下文</button>
+              <button type="button" class="seg-btn" data-metric="overallTokPerSec">速度</button>
+              <button type="button" class="seg-btn" data-metric="cacheHitRate">缓存</button>
+              <button type="button" class="seg-btn" data-metric="ttftSec">TTFT</button>
+            </div>
+          </div>
+          <div id="spark-chart" class="spark-chart"></div>
+        </div>
+
+        <div class="card">
+          <div class="card-head">
+            <span class="card-label">调用诊断与明细</span>
+            <span class="muted-xs" id="calls-filter-count">--</span>
+          </div>
+          <div class="filter-pills" id="calls-filter-pills">
+            <button type="button" class="pill-btn active" data-filter="all">全部</button>
+            <button type="button" class="pill-btn" data-filter="slow">慢首字 &gt;5s</button>
+            <button type="button" class="pill-btn" data-filter="lowcache">低缓存 &lt;50%</button>
+            <button type="button" class="pill-btn" data-filter="highctx">高上下文 &gt;60%</button>
+            <button type="button" class="pill-btn" data-filter="compact">压缩</button>
+          </div>
+          <div class="table-wrap tall">
+            <table class="turns-table sortable">
+              <thead>
+                <tr>
+                  <th data-sort="turn">#</th>
+                  <th data-sort="timestampMs">时间</th>
+                  <th data-sort="contextUsed">上下文</th>
+                  <th data-sort="cacheHitRate">缓存</th>
+                  <th data-sort="overallTokPerSec">tok/s</th>
+                  <th data-sort="ttftSec">TTFT</th>
+                  <th data-sort="outputTokens">输出</th>
+                  <th data-sort="costUsd">费用</th>
+                </tr>
+              </thead>
+              <tbody id="calls-turns-tbody"></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 3: ANALYTICS (Multi-day, Cost & Savings, Workspace, Models, Export) -->
+      <section id="tab-analytics" class="tab-panel">
+        <div class="preset-bar">
+          <div class="preset-pills" id="preset-pills">
+            <button type="button" class="pill-btn" data-preset="today">今日</button>
+            <button type="button" class="pill-btn active" data-preset="7d">7天</button>
+            <button type="button" class="pill-btn" data-preset="30d">30天</button>
+            <button type="button" class="pill-btn" data-preset="all">全部</button>
+            <button type="button" class="pill-btn" data-preset="custom">自定义</button>
+          </div>
+          <div class="export-actions">
+            <button type="button" class="mini-btn" id="btn-export-md" title="复制 Markdown 汇总报告">MD</button>
+            <button type="button" class="mini-btn" id="btn-export-csv" title="下载 CSV 报表">CSV</button>
+          </div>
+        </div>
+
+        <div class="custom-range" id="custom-range-box" hidden>
           <input type="date" id="date-start" class="date-input" />
           <span class="muted-xs">至</span>
           <input type="date" id="date-end" class="date-input" />
-          <button type="button" class="mini-btn" id="btn-apply-dates">应用</button>
+          <button type="button" class="mini-btn primary" id="btn-apply-range">应用</button>
         </div>
 
-        <!-- Overview vs Model Detail Container -->
-        <div id="analytics-overview">
-          <div class="kpi-grid" id="stats-kpis"></div>
+        <div id="stats-loading" class="empty-card" hidden>正在汇总历史统计…</div>
 
-          <div class="card" id="ratio-card" hidden>
-            <div class="card-head">
-              <span class="card-label">主会话 vs 子代理 / Swarm</span>
-              <span class="muted-xs" id="ratio-text"></span>
+        <div id="stats-body" class="stack">
+          <div class="kpi-row-4">
+            <div class="kpi-mini">
+              <span class="kpi-lbl">总消耗</span>
+              <span class="kpi-val" id="kpi-total-tokens">--</span>
+              <span class="kpi-sub" id="kpi-convos">-- 会话</span>
             </div>
-            <div class="ratio-bar">
-              <div class="ratio-root" id="ratio-root"></div>
-              <div class="ratio-sub" id="ratio-sub"></div>
+            <div class="kpi-mini">
+              <span class="kpi-lbl">缓存命中</span>
+              <span class="kpi-val ok" id="kpi-cache-rate">--</span>
+              <span class="kpi-sub" id="kpi-cache-read">读 --</span>
             </div>
-          </div>
-
-          <div class="card">
-            <div class="card-head">
-              <span class="card-label" id="trend-title">每日 Token 消耗趋势</span>
-              <span class="legend">
-                <span><i class="dot-cache"></i>缓存</span>
-                <span><i class="dot-in"></i>新输入</span>
-                <span><i class="dot-out"></i>输出</span>
-              </span>
+            <div class="kpi-mini">
+              <span class="kpi-lbl">预估费用</span>
+              <span class="kpi-val" id="kpi-cost-usd">--</span>
+              <span class="kpi-sub ok" id="kpi-saved-usd">省 --</span>
             </div>
-            <div class="spark-readout" id="trend-readout">悬停查看该时段消耗与缓存命中</div>
-            <div class="trend-chart" id="trend-chart"></div>
-          </div>
-
-          <div class="card">
-            <div class="card-head">
-              <span class="card-label">各模型消耗与缓存命中</span>
-              <span class="muted-xs">点击行查看明细 ›</span>
-            </div>
-            <div class="table-wrap">
-              <table class="data-table">
-                <thead>
-                  <tr>
-                    <th>模型</th>
-                    <th class="num">轮次</th>
-                    <th class="num">总消耗</th>
-                    <th class="num">缓存读取</th>
-                  </tr>
-                </thead>
-                <tbody id="models-tbody"></tbody>
-              </table>
+            <div class="kpi-mini">
+              <span class="kpi-lbl">调用轮次</span>
+              <span class="kpi-val" id="kpi-turns">--</span>
+              <span class="kpi-sub" id="kpi-sub-split">主/子 --</span>
             </div>
           </div>
 
           <div class="card">
             <div class="card-head">
-              <span class="card-label">高频工具 Top 8</span>
+              <span class="card-label" id="trend-title">每日消耗趋势</span>
+              <span class="muted-xs" id="trend-range-label">--</span>
             </div>
-            <div class="mini-list" id="tools-list"></div>
+            <div id="trend-chart" class="trend-chart"></div>
           </div>
 
           <div class="card">
             <div class="card-head">
-              <span class="card-label">消耗最高对话 Top 8</span>
+              <span class="card-label">模型分布</span>
+              <span class="muted-xs">点击下钻</span>
             </div>
-            <div class="mini-list" id="top-convos-list"></div>
+            <div id="model-list" class="bar-list"></div>
           </div>
-        </div>
 
-        <!-- Model Drilldown View -->
-        <div id="analytics-model-detail" hidden>
-          <div class="detail-nav">
-            <button type="button" class="mini-btn" id="btn-back-overview">← 返回总览</button>
-            <span class="detail-model-name" id="detail-model-title"></span>
-          </div>
-          <div class="kpi-grid" id="detail-kpis"></div>
-          <div class="card" id="detail-tools-card" hidden>
-            <div class="card-head"><span class="card-label">该模型高频工具</span></div>
-            <div class="chip-wrap" id="detail-tools-chips"></div>
-          </div>
-          <div class="card">
+          <div class="card" id="model-detail-card" hidden>
             <div class="card-head">
-              <div class="seg-group" id="detail-tab-btns">
-                <button type="button" class="seg-btn active" data-dtab="turns">调用明细</button>
-                <button type="button" class="seg-btn" data-dtab="conversations">按对话汇总</button>
-              </div>
-              <span class="muted-xs" id="detail-page-meta"></span>
+              <span class="card-label" id="detail-model-title">模型明细</span>
+              <button type="button" class="mini-btn" id="btn-close-detail">关闭</button>
             </div>
-            <div class="table-wrap">
-              <table class="data-table dense-table">
-                <thead id="detail-thead"></thead>
-                <tbody id="detail-tbody"></tbody>
-              </table>
+            <div class="seg-tabs" id="detail-tabs" style="margin-bottom: 8px;">
+              <button type="button" class="seg-btn active" data-dtab="turns">调用记录</button>
+              <button type="button" class="seg-btn" data-dtab="conversations">按会话</button>
             </div>
-            <div class="pagination">
-              <button type="button" class="mini-btn" id="btn-page-prev">上一页</button>
+            <div id="detail-list" class="detail-list"></div>
+            <div class="pager">
+              <button type="button" class="mini-btn" id="btn-detail-prev">上一页</button>
               <span class="muted-xs" id="detail-page-info">1 / 1</span>
-              <button type="button" class="mini-btn" id="btn-page-next">下一页</button>
+              <button type="button" class="mini-btn" id="btn-detail-next">下一页</button>
             </div>
+          </div>
+
+          <div class="card">
+            <div class="card-head">
+              <span class="card-label">项目工作区归因</span>
+              <span class="muted-xs">按工作区</span>
+            </div>
+            <div id="workspace-list" class="bar-list"></div>
+          </div>
+
+          <div class="card">
+            <div class="card-head">
+              <span class="card-label">高消耗会话</span>
+              <span class="muted-xs">点击查看</span>
+            </div>
+            <div id="convo-rank-list" class="rank-list"></div>
+          </div>
+
+          <div class="card">
+            <div class="card-head">
+              <span class="card-label">高频工具</span>
+              <span class="muted-xs" id="tool-total-label">--</span>
+            </div>
+            <div id="tool-list" class="bar-list"></div>
           </div>
         </div>
       </section>
 
-      <!-- TAB 3: QUOTA POOLS -->
+      <!-- TAB 4: QUOTA POOLS -->
       <section id="tab-quota" class="tab-panel">
-        <div class="card-head standalone-head">
-          <span class="card-label">Antigravity 模型额度池</span>
-          <button type="button" class="mini-btn" id="btn-refresh-quota">强制刷新</button>
-        </div>
-        <div id="quota-list" class="quota-stack"></div>
-        <div id="quota-empty" class="empty-card" hidden>
-          暂未获取到额度池数据（需在 Antigravity 运行环境中连接本地 Language Server）。
+        <div class="card">
+          <div class="card-head">
+            <span class="card-label">模型额度池</span>
+            <button type="button" class="mini-btn" id="btn-refresh-quota">刷新额度</button>
+          </div>
+          <div class="muted-xs" id="quota-meta-line" style="margin-bottom: 10px;">通过本地 Language Server RPC 读取</div>
+          <div id="quota-pools-list" class="quota-list"></div>
         </div>
       </section>
     </main>
 
-    <footer class="footer">
-      <span id="footer-status">就绪</span>
-      <span id="footer-time">--:--:--</span>
-    </footer>
+    <div id="toast" class="toast" hidden></div>
   </div>
-
   <script type="module" src="/app.js"></script>
 </body>
 </html>

@@ -1,8 +1,20 @@
-// Telemetry Monitor Frontend (Zero-dependency ES Module for Antigravity Aux Pane)
+// Antigravity Telemetry Monitor Frontend (Zero-dependency ES Module)
 
-const RING_CIRCUMFERENCE = 2 * Math.PI * 40; // r=40
 const CTX_LIMIT_STORAGE_KEY = 'agy_telemetry_ctx_limit_k';
-const DEFAULT_CUSTOM_LIMIT_K = 512; // Default 512K soft context window ceiling
+const DEFAULT_CUSTOM_LIMIT_K = 512;
+
+const BREAKDOWN_META = [
+  { key: 'userInput', label: '用户输入', color: '#3b82f6' },
+  { key: 'assistant', label: '模型回复', color: '#8b5cf6' },
+  { key: 'toolResults', label: '工具结果', color: '#14b8a6' },
+  { key: 'systemTools', label: '系统工具', color: '#f59e0b' },
+  { key: 'mcpTools', label: 'MCP工具', color: '#ec4899' },
+  { key: 'systemPrompt', label: '系统提示', color: '#64748b' },
+  { key: 'userRules', label: '用户规则', color: '#10b981' },
+  { key: 'skills', label: 'Skills', color: '#06b6d4' },
+  { key: 'subagent', label: '子代理', color: '#f97316' },
+  { key: 'checkpoint', label: '压缩摘要', color: '#eab308' },
+];
 
 const FAMILY_COLORS = {
   gemini: '#3b82f6',
@@ -16,28 +28,37 @@ function loadCustomContextLimitK() {
     const raw = window.localStorage.getItem(CTX_LIMIT_STORAGE_KEY);
     if (raw === null) return DEFAULT_CUSTOM_LIMIT_K;
     const n = Number(raw);
-    if (Number.isFinite(n) && n >= 0) return n; // 0 = use native model limit
-  } catch {
-    /* ignore */
-  }
+    if (Number.isFinite(n) && n >= 0) return n;
+  } catch {}
   return DEFAULT_CUSTOM_LIMIT_K;
 }
 
 function saveCustomContextLimitK(valK) {
   try {
     window.localStorage.setItem(CTX_LIMIT_STORAGE_KEY, String(valK));
-  } catch {
-    /* ignore */
-  }
+  } catch {}
+}
+
+function getTodayIso() {
+  const d = new Date();
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+}
+
+function getDaysAgoIso(days) {
+  const d = new Date(Date.now() - days * 86400000);
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 }
 
 const state = {
-  activeTab: 'live',
+  activeTab: 'overview',
   autoPoll: true,
   hostConversationId: (window.sidecar && window.sidecar.conversationId) || '',
   selectedConversationId: (window.sidecar && window.sidecar.conversationId) || '',
-  customContextLimitK: loadCustomContextLimitK(), // 512 by default; 0 means native limit
+  customContextLimitK: loadCustomContextLimitK(),
   sparkMetric: 'contextUsed',
+  callsFilter: 'all',
+  callsSortKey: 'turn',
+  callsSortDir: 'desc',
   liveData: null,
   preset: '7d',
   startDate: getDaysAgoIso(6),
@@ -77,221 +98,156 @@ function fmtAlwaysK(n, { wholeIfExact = false } = {}) {
   const v = Number(n || 0);
   if (v <= 0) return '0K';
   const k = v / 1000;
-  if (wholeIfExact && Math.abs(k - Math.round(k)) < 0.05) {
-    return `${Math.round(k)}K`;
-  }
+  if (wholeIfExact && Math.abs(k - Math.round(k)) < 0.05) return `${Math.round(k)}K`;
   if (k >= 100) return `${k.toFixed(1).replace(/\.0$/, '')}K`;
   return `${k.toFixed(1)}K`;
 }
 
+function fmtUsd(n) {
+  const v = Number(n || 0);
+  if (v <= 0) return '$0.00';
+  if (v < 0.01) return `$${v.toFixed(4)}`;
+  if (v < 1) return `$${v.toFixed(3)}`;
+  return `$${v.toFixed(2)}`;
+}
+
+function fmtTime(ms) {
+  if (!ms || !Number.isFinite(ms)) return '--:--:--';
+  const d = new Date(ms);
+  return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}:${String(d.getSeconds()).padStart(2, '0')}`;
+}
+
+function fmtResetCountdown(iso) {
+  if (!iso) return '';
+  const diff = Date.parse(iso) - Date.now();
+  if (!Number.isFinite(diff) || diff <= 0) return '即将重置';
+  const mins = Math.floor(diff / 60000);
+  const days = Math.floor(mins / 1440);
+  const hours = Math.floor((mins % 1440) / 60);
+  const remMins = mins % 60;
+  if (days > 0) return `${days}天${hours}时`;
+  if (hours > 0) return `${hours}时${remMins}分`;
+  return `${remMins}分`;
+}
+
 function resolveEffectiveLimit(nativeLimit) {
-  if (state.customContextLimitK > 0) {
-    return state.customContextLimitK * 1000;
-  }
-  return Number(nativeLimit || 512000);
+  if (state.customContextLimitK > 0) return state.customContextLimitK * 1000;
+  return nativeLimit > 0 ? nativeLimit : 512000;
 }
 
-function fmtTime(tsMs) {
-  if (!tsMs) return '--:--:--';
-  const d = new Date(tsMs);
-  if (Number.isNaN(d.getTime())) return '--:--:--';
-  const hh = String(d.getHours()).padStart(2, '0');
-  const mm = String(d.getMinutes()).padStart(2, '0');
-  const ss = String(d.getSeconds()).padStart(2, '0');
-  return `${hh}:${mm}:${ss}`;
+function colorForContextPct(pct) {
+  if (pct >= 85) return 'var(--danger)';
+  if (pct >= 65) return 'var(--warn)';
+  return 'var(--accent)';
 }
 
-function fmtDateTime(tsMs) {
-  if (!tsMs) return '--';
-  const d = new Date(tsMs);
-  const mo = String(d.getMonth() + 1).padStart(2, '0');
-  const da = String(d.getDate()).padStart(2, '0');
-  return `${mo}-${da} ${fmtTime(tsMs)}`;
-}
-
-function getTodayIso() {
-  const d = new Date();
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
-}
-
-function getDaysAgoIso(days) {
-  const d = new Date(Date.now() - days * 86400000);
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
-}
-
-function fmtResetCountdown(resetTime) {
-  if (!resetTime) return '';
-  const targetMs = Date.parse(resetTime);
-  if (!Number.isFinite(targetMs)) return '';
-  const diffMs = targetMs - Date.now();
-  if (diffMs <= 0) return '即将刷新';
-  const totalMins = Math.ceil(diffMs / 60000);
-  const days = Math.floor(totalMins / (60 * 24));
-  const hours = Math.floor((totalMins % (60 * 24)) / 60);
-  const mins = totalMins % 60;
-  if (days > 0) return `${days}d ${hours}h 后重置`;
-  if (hours > 0) return `${hours}h ${mins}m 后重置`;
-  return `${mins}m 后重置`;
-}
-
-function ctxColorByRatio(ratioPct) {
-  if (ratioPct >= 85) return 'var(--danger)';
-  if (ratioPct >= 62) return 'var(--warn)';
+function colorForQuotaPct(pct) {
+  if (pct <= 15) return 'var(--danger)';
+  if (pct <= 35) return 'var(--warn)';
   return 'var(--ok)';
 }
 
-function cacheClass(rate) {
-  if (rate >= 70) return 'c-ok';
-  if (rate >= 40) return 'c-warn';
-  return 'c-danger';
+function showToast(msg) {
+  const el = document.getElementById('toast');
+  if (!el) return;
+  el.textContent = msg;
+  el.hidden = false;
+  clearTimeout(showToast._timer);
+  showToast._timer = setTimeout(() => { el.hidden = true; }, 2200);
 }
 
-function quotaUsedColor(usedPct) {
-  if (usedPct >= 80) return 'var(--danger)';
-  if (usedPct >= 50) return 'var(--warn)';
-  return 'var(--ok)';
+/* ==================== RENDER: OVERVIEW (ULTRA-CLEAN HOME) ==================== */
+
+function renderConversationSelect(data) {
+  const sel = document.getElementById('convo-select');
+  const followBtn = document.getElementById('btn-follow-host');
+  const convos = data.conversations || [];
+  const activeId = data.conversationId || state.selectedConversationId;
+
+  const optsHtml = convos.map((c) => {
+    const label = `${c.title || c.conversationId.slice(0, 8)}${c.projectName ? ` · ${c.projectName}` : ''}`;
+    const selected = c.conversationId === activeId ? 'selected' : '';
+    return `<option value="${escapeHtml(c.conversationId)}" ${selected}>${escapeHtml(label)}</option>`;
+  }).join('');
+
+  if (sel.innerHTML !== optsHtml) sel.innerHTML = optsHtml;
+  if (activeId) sel.value = activeId;
+
+  const showFollow = Boolean(state.hostConversationId && activeId && state.hostConversationId !== activeId);
+  followBtn.hidden = !showFollow;
 }
 
-function setFooter(msg) {
-  const st = document.getElementById('footer-status');
-  const tm = document.getElementById('footer-time');
-  if (st) st.textContent = msg;
-  if (tm) tm.textContent = fmtTime(Date.now());
-}
+function renderContextBreakdown(bd) {
+  const card = document.getElementById('breakdown-card');
+  const totalEl = document.getElementById('breakdown-total');
+  const barEl = document.getElementById('breakdown-bar');
+  const legendEl = document.getElementById('breakdown-legend');
 
-// ==================== DATA LOADERS ====================
-
-async function loadLive({ forceQuota = false } = {}) {
-  const qs = new URLSearchParams();
-  if (state.selectedConversationId) qs.set('conversationId', state.selectedConversationId);
-  if (forceQuota) qs.set('forceQuota', '1');
-  try {
-    const res = await apiFetch(`/api/live?${qs.toString()}`);
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    const data = await res.json();
-    state.liveData = data;
-    if (!state.selectedConversationId && data.conversationId) {
-      state.selectedConversationId = data.conversationId;
-    }
-    if (data.quota) {
-      state.quotaData = data.quota;
-    }
-    renderLive();
-    if (state.activeTab === 'quota') renderQuotaTab();
-    setFooter(data.telemetry ? `已同步 · ${data.telemetry.source}` : '就绪');
-  } catch (err) {
-    setFooter(`同步失败: ${err.message}`);
-  }
-}
-
-async function loadAnalytics() {
-  if (state.selectedModel) {
-    await loadModelDetail();
+  if (!bd || !bd.channels || bd.totalTokens <= 0) {
+    card.hidden = true;
     return;
   }
-  const qs = new URLSearchParams({ preset: state.preset });
-  if (state.preset === 'custom') {
-    if (state.startDate) qs.set('start', state.startDate);
-    if (state.endDate) qs.set('end', state.endDate);
-  }
-  try {
-    setFooter('加载统计中…');
-    const res = await apiFetch(`/api/stats?${qs.toString()}`);
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    const data = await res.json();
-    state.statsData = data.stats;
-    if (data.quota) state.quotaData = data.quota;
-    renderAnalyticsOverview();
-    setFooter('统计已更新');
-  } catch (err) {
-    setFooter(`统计失败: ${err.message}`);
-  }
+  card.hidden = false;
+  const total = bd.totalTokens;
+  totalEl.textContent = fmtAlwaysK(total);
+
+  const items = BREAKDOWN_META
+    .map((m) => ({ ...m, tokens: Number(bd.channels[m.key] || 0) }))
+    .filter((x) => x.tokens > 0)
+    .sort((a, b) => b.tokens - a.tokens);
+
+  barEl.innerHTML = items.map((x) => {
+    const pct = Math.max(0.8, (x.tokens / total) * 100);
+    return `<div class="seg-slice" style="width:${pct.toFixed(2)}%;background:${x.color}" title="${escapeHtml(x.label)}: ${fmtAlwaysK(x.tokens)} (${((x.tokens / total) * 100).toFixed(1)}%)"></div>`;
+  }).join('');
+
+  legendEl.innerHTML = items.map((x) => {
+    const pct = ((x.tokens / total) * 100).toFixed(0);
+    return `<span class="seg-item" title="${escapeHtml(x.label)} ${x.tokens.toLocaleString()} tok"><span class="seg-dot" style="background:${x.color}"></span>${escapeHtml(x.label)} <b>${fmtAlwaysK(x.tokens)}</b> (${pct}%)</span>`;
+  }).join('');
 }
 
-async function loadModelDetail() {
-  if (!state.selectedModel) return;
-  const qs = new URLSearchParams({
-    model: state.selectedModel,
-    preset: state.preset,
-    tab: state.detailTab,
-    page: String(state.detailPage),
-    pageSize: '12',
-  });
-  if (state.preset === 'custom') {
-    if (state.startDate) qs.set('start', state.startDate);
-    if (state.endDate) qs.set('end', state.endDate);
+function renderHomeQuota(quota) {
+  const listEl = document.getElementById('home-quota-list');
+  const hintEl = document.getElementById('home-quota-hint');
+  const pools = quota?.pools || [];
+
+  if (!pools.length) {
+    listEl.innerHTML = `<div class="muted-xs">${escapeHtml(quota?.error || '暂无额度池数据')}</div>`;
+    hintEl.textContent = '详情 →';
+    return;
   }
-  try {
-    setFooter('加载模型明细…');
-    const res = await apiFetch(`/api/stats/model?${qs.toString()}`);
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    const data = await res.json();
-    state.modelDetail = data.detail;
-    if (data.quota) state.quotaData = data.quota;
-    renderModelDetail();
-    setFooter('模型明细已更新');
-  } catch (err) {
-    setFooter(`模型明细失败: ${err.message}`);
-  }
+
+  listEl.innerHTML = pools.slice(0, 3).map((p) => {
+    const w5 = p.fiveHour || p.shortWindow || null;
+    const wk = p.weekly || p.longWindow || null;
+    const pct5 = w5 ? Math.round(Number(w5.remainingPercent ?? w5.percentRemaining ?? 0)) : null;
+    const pctW = wk ? Math.round(Number(wk.remainingPercent ?? wk.percentRemaining ?? 0)) : null;
+    const barPct = pct5 !== null ? pct5 : (pctW !== null ? pctW : 0);
+    const resetStr = fmtResetCountdown(w5?.resetTime || wk?.resetTime);
+    return `
+      <div class="hq-row">
+        <div class="hq-top">
+          <span class="hq-name">${escapeHtml(p.label || p.name || 'Quota Pool')}</span>
+          <span class="hq-vals">
+            ${pct5 !== null ? `<span>5h <b>${pct5}%</b></span>` : ''}
+            ${pctW !== null ? `<span>周 <b>${pctW}%</b></span>` : ''}
+            ${resetStr ? `<span>${escapeHtml(resetStr)}</span>` : ''}
+          </span>
+        </div>
+        <div class="bar-track">
+          <div class="bar-fill" style="width:${Math.max(0, Math.min(100, barPct))}%;background:${colorForQuotaPct(barPct)}"></div>
+        </div>
+      </div>
+    `;
+  }).join('');
 }
 
-async function loadQuota({ force = true } = {}) {
-  try {
-    setFooter('刷新额度池…');
-    const res = await apiFetch(`/api/quota?force=${force ? '1' : '0'}`);
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    const data = await res.json();
-    state.quotaData = data.quota;
-    renderQuotaTab();
-    renderLiveQuotaMini();
-    setFooter('额度池已更新');
-  } catch (err) {
-    setFooter(`额度获取失败: ${err.message}`);
-  }
-}
-
-// ==================== RENDERERS: LIVE TAB ====================
-
-function renderLive() {
-  const data = state.liveData;
-  if (!data) return;
-
-  // Conversation dropdown
-  const select = document.getElementById('convo-select');
-  const convos = data.conversations || [];
-  const currentCid = state.selectedConversationId || data.conversationId || '';
-  const optionsHtml = convos
-    .map((c) => {
-      const prefix = c.status === 'RUNNING' ? '● ' : '';
-      const hostTag = c.conversationId === state.hostConversationId ? ' [当前]' : '';
-      return `<option value="${escapeHtml(c.conversationId)}" ${c.conversationId === currentCid ? 'selected' : ''}>${escapeHtml(prefix + c.title + hostTag)}</option>`;
-    })
-    .join('');
-  if (select && select.innerHTML !== optionsHtml) {
-    select.innerHTML = optionsHtml || `<option value="">暂无会话</option>`;
-  }
-
-  const followBtn = document.getElementById('btn-follow-host');
-  if (followBtn) {
-    followBtn.hidden = !(
-      state.hostConversationId &&
-      currentCid &&
-      state.hostConversationId !== currentCid
-    );
-  }
-
-  const dot = document.getElementById('live-dot');
-  if (dot) {
-    dot.classList.toggle('paused', !state.autoPoll);
-    dot.classList.toggle('running', state.autoPoll && data.conversationStatus === 'RUNNING');
-  }
-
+function renderOverview(data) {
+  renderConversationSelect(data);
   const tel = data.telemetry;
   const modelPill = document.getElementById('active-model-pill');
-  if (modelPill) {
-    modelPill.textContent =
-      tel?.activeModel && tel.activeModel !== 'Unknown' ? tel.activeModel : 'Antigravity';
-  }
+  modelPill.textContent = tel?.activeModel && tel.activeModel !== 'Unknown' ? tel.activeModel : 'Antigravity';
 
   const emptyEl = document.getElementById('live-empty');
   const bodyEl = document.getElementById('live-body');
@@ -306,738 +262,636 @@ function renderLive() {
 
   const latest = tel.latest;
   const cum = tel.cumulative || {};
-  const turns = tel.turns || [];
+  const effLimit = resolveEffectiveLimit(latest.contextLimit);
+  const pct = effLimit > 0 ? Math.min(100, (latest.contextUsed / effLimit) * 100) : 0;
+  const peakUsed = Math.max(latest.contextUsed, ...((tel.turns || []).map((t) => t.contextUsed || 0)));
+  const remaining = Math.max(0, effLimit - latest.contextUsed);
 
-  // Context Ring (K-based, default 512K ceiling, customizable)
-  const nativeLimit = Number(latest.contextLimit || 512000);
-  const effLimit = resolveEffectiveLimit(nativeLimit);
-  const usedTok = Number(latest.contextUsed || 0);
-  const ratioPct = effLimit > 0 ? Math.min(100, (usedTok / effLimit) * 100) : 0;
-  const ringClr = ctxColorByRatio(ratioPct);
+  // 1. Context Window
+  document.getElementById('ctx-used-k').textContent = fmtAlwaysK(latest.contextUsed);
+  document.getElementById('ctx-limit-k').textContent = fmtAlwaysK(effLimit, { wholeIfExact: true });
+  const pctBadge = document.getElementById('ctx-pct-badge');
+  pctBadge.textContent = `${pct.toFixed(1)}%`;
+  pctBadge.style.color = colorForContextPct(pct);
 
-  const ring = document.getElementById('ctx-ring-fill');
-  if (ring) {
-    ring.style.strokeDashoffset = String(RING_CIRCUMFERENCE * (1 - ratioPct / 100));
-    ring.style.stroke = ringClr;
-  }
+  const barFill = document.getElementById('ctx-bar-fill');
+  barFill.style.width = `${pct.toFixed(1)}%`;
+  barFill.style.background = colorForContextPct(pct);
 
-  const usedEl = document.getElementById('ctx-used-k');
-  usedEl.textContent = fmtAlwaysK(usedTok);
-  usedEl.style.color = ringClr;
-  usedEl.title = `${usedTok.toLocaleString()} tokens`;
-
-  const limitEl = document.getElementById('ctx-limit-k');
-  limitEl.textContent = `/ ${fmtAlwaysK(effLimit, { wholeIfExact: true })}`;
-  limitEl.title =
-    state.customContextLimitK > 0
-      ? `自定义上限 ${fmtAlwaysK(effLimit, { wholeIfExact: true })}（模型原生 ${fmtAlwaysK(nativeLimit, { wholeIfExact: true })}）`
-      : `模型原生上限 ${fmtAlwaysK(nativeLimit, { wholeIfExact: true })}`;
-
-  const limitBtn = document.getElementById('btn-edit-ctx-limit');
-  if (limitBtn) {
-    limitBtn.textContent =
-      state.customContextLimitK > 0
-        ? `${state.customContextLimitK}K ✎`
-        : `原生 ${fmtAlwaysK(nativeLimit, { wholeIfExact: true })} ✎`;
-  }
-
-  document.getElementById('ctx-compacted-tag').hidden = !latest.compacted;
-
-  let peakUsed = usedTok;
-  for (const t of turns) {
-    if (!t.compacted && Number(t.contextUsed || 0) > peakUsed) {
-      peakUsed = Number(t.contextUsed || 0);
-    }
-  }
   document.getElementById('ctx-peak').textContent = fmtAlwaysK(peakUsed);
+  document.getElementById('ctx-remaining').textContent = `余 ${fmtAlwaysK(remaining)}`;
+  document.getElementById('ctx-compacted-tag').hidden = !latest.compacted;
+  document.getElementById('btn-edit-ctx-limit').textContent =
+    state.customContextLimitK > 0
+      ? `${state.customContextLimitK}K ✎`
+      : `原生 ${fmtAlwaysK(effLimit, { wholeIfExact: true })} ✎`;
 
-  const remEl = document.getElementById('ctx-remaining');
-  const diffTok = effLimit - usedTok;
-  if (diffTok >= 0) {
-    remEl.textContent = `余 ${fmtAlwaysK(diffTok)}`;
-    remEl.className = '';
-  } else {
-    remEl.textContent = `超 +${fmtAlwaysK(Math.abs(diffTok))}`;
-    remEl.className = 'c-danger';
-  }
+  // 2. Context Breakdown
+  renderContextBreakdown(tel.contextBreakdown);
 
-  // Speed & Latency
-  document.getElementById('live-source-tag').textContent =
-    tel.source === 'sqlite' ? 'Native DB' : 'Transcript';
-  document.getElementById('speed-overall').textContent =
-    latest.overallTokPerSec > 0 ? latest.overallTokPerSec.toFixed(1) : '--';
-  document.getElementById('speed-stream-badge').textContent =
-    latest.streamTokPerSec > 0 ? `流式 ${latest.streamTokPerSec.toFixed(1)}` : '流式 --';
-  document.getElementById('metric-ttft').textContent =
-    latest.ttftSec > 0 ? `${latest.ttftSec.toFixed(2)}s` : '--';
+  // 3. Cache
+  document.getElementById('cache-turn-pct').textContent = `${Number(latest.cacheHitRate || 0).toFixed(1)}%`;
+  document.getElementById('cache-cum-pct').textContent = `${Number(cum.cacheHitRate || 0).toFixed(1)}%`;
+  document.getElementById('cache-turn-read').textContent = fmtCompact(latest.cacheReadTokens || 0);
+  document.getElementById('cache-turn-new').textContent = fmtCompact(latest.inputTokens || 0);
+  document.getElementById('cache-ratio-meta').textContent = `累计读 ${fmtCompact(cum.cacheReadTokens || 0)}`;
 
-  const turnCacheEl = document.getElementById('metric-turn-cache');
-  const turnPrompt = Number(latest.inputTokens || 0) + Number(latest.cacheReadTokens || 0);
-  turnCacheEl.textContent = fmtCompact(latest.cacheReadTokens || 0);
-  turnCacheEl.className = `pair-val ${cacheClass(latest.cacheHitRate || 0)}`;
-  turnCacheEl.title = `命中 ${Number(latest.cacheReadTokens || 0).toLocaleString()} / 提示 ${turnPrompt.toLocaleString()} (${Number(latest.cacheHitRate || 0).toFixed(1)}%)`;
+  // 4. Inline Quota
+  renderHomeQuota(data.quota);
 
-  document.getElementById('metric-turn-out').textContent = fmtCompact(latest.outputTokens || 0);
-  document.getElementById('metric-think-vis').textContent =
-    `${fmtCompact(latest.thinkingTokens || 0)} / ${fmtCompact(latest.visibleOutTokens || 0)}`;
-
-  // Cumulative Strip (all K/M)
-  document.getElementById('cum-turns-label').textContent =
-    `${cum.turns || 0} 轮${cum.compactions ? ` · 压缩 ${cum.compactions} 次` : ''}`;
-  const cumCacheEl = document.getElementById('cum-cache-tok');
-  cumCacheEl.textContent = fmtCompact(cum.cacheReadTokens || 0);
-  cumCacheEl.className = `cum-val ${cacheClass(cum.cacheHitRate || 0)}`;
-  cumCacheEl.title = `累计缓存命中率 ${Number(cum.cacheHitRate || 0).toFixed(1)}%`;
-
-  document.getElementById('cum-avg-speed').textContent =
-    `${cum.avgOverallTokPerSec ? `${cum.avgOverallTokPerSec}` : '--'} / ${cum.avgTtftSec ? `${cum.avgTtftSec}s` : '--'}`;
-  document.getElementById('cum-in-tok').textContent = fmtCompact(cum.inputTokens || 0);
-  document.getElementById('cum-out-tok').textContent = fmtCompact(cum.outputTokens || 0);
-
-  // Sparkline
-  renderSparkline(turns, effLimit);
-
-  // Swarm / Subagents
-  const swarmCard = document.getElementById('swarm-card');
-  const swarmMembers = tel.swarmMembers || [];
-  if (swarmMembers.length > 0) {
-    swarmCard.hidden = false;
-    document.getElementById('swarm-count').textContent = `${swarmMembers.length} 成员`;
-    document.getElementById('swarm-list').innerHTML = swarmMembers
-      .map(
-        (m) => `
-        <div class="swarm-row">
-          <span><b>${escapeHtml(m.name)}</b> · <span class="muted-xs">${escapeHtml(m.role)}</span></span>
-          <span class="tag" style="background:color-mix(in srgb, ${m.phase === 'RUNNING' ? 'var(--ok)' : 'var(--warn)'} 18%, transparent); color:${m.phase === 'RUNNING' ? 'var(--ok)' : 'var(--warn)'}">${escapeHtml(m.phase)}</span>
-        </div>`
-      )
-      .join('');
-  } else {
-    swarmCard.hidden = true;
-  }
-
-  // Quota Mini Strip
-  renderLiveQuotaMini();
-
-  // Recent Turns Compact Table (dense, with HH:MM:SS timestamp, K values, up to 30 rows)
-  const recent = [...turns].reverse().slice(0, 30);
-  document.getElementById('turns-table-count').textContent = `最近 ${recent.length} / ${turns.length} 轮`;
-  const tbody = document.getElementById('turns-tbody');
-  tbody.innerHTML = recent
-    .map((t) => {
-      const tsStr = fmtTime(t.timestampMs);
-      if (t.compacted) {
-        return `<tr>
-          <td>#${t.turn}</td>
-          <td class="ts-col">${tsStr}</td>
-          <td colspan="5" class="c-ok">/compact → ${fmtAlwaysK(t.contextUsed)}</td>
-        </tr>`;
-      }
-      const turnRatio = effLimit > 0 ? (Number(t.contextUsed || 0) / effLimit) * 100 : 0;
-      const promptSum = Number(t.inputTokens || 0) + Number(t.cacheReadTokens || 0);
-      return `<tr>
-        <td>#${t.turn}</td>
-        <td class="ts-col">${tsStr}</td>
-        <td class="num" style="color:${ctxColorByRatio(turnRatio)}" title="${Number(t.contextUsed || 0).toLocaleString()} / ${effLimit.toLocaleString()}">${fmtAlwaysK(t.contextUsed)}</td>
-        <td class="num" title="综合 ${t.overallTokPerSec} tok/s · 流式 ${t.streamTokPerSec || 0} tok/s">${t.overallTokPerSec > 0 ? t.overallTokPerSec.toFixed(1) : '--'}</td>
-        <td class="num" title="首字延迟 TTFT ${t.ttftSec}s · 总耗时 ${t.totalSec || 0}s">${t.ttftSec > 0 ? `${t.ttftSec.toFixed(1)}s` : '--'}</td>
-        <td class="num ${cacheClass(t.cacheHitRate)}" title="缓存 ${Number(t.cacheReadTokens || 0).toLocaleString()} / ${promptSum.toLocaleString()} (${t.cacheHitRate.toFixed(1)}%)">${fmtCompact(t.cacheReadTokens)}</td>
-        <td class="num" title="输出 ${Number(t.outputTokens || 0).toLocaleString()} (思考 ${Number(t.thinkingTokens || 0).toLocaleString()} / 可见 ${Number(t.visibleOutTokens || 0).toLocaleString()})">${fmtCompact(t.outputTokens)}</td>
-      </tr>`;
-    })
-    .join('');
+  // 5. Recent Steps (last 6 steps with HH:MM:SS)
+  const recent = [...(tel.turns || [])].reverse().slice(0, 6);
+  const tbody = document.getElementById('home-turns-tbody');
+  tbody.innerHTML = recent.map((t) => {
+    const cls = t.compacted ? 'row-compact' : (t.ttftSec > 5 ? 'row-slow' : '');
+    return `
+      <tr class="${cls}">
+        <td>${t.compacted ? '⚡' : `#${t.turn}`}</td>
+        <td>${fmtTime(t.timestampMs)}</td>
+        <td>${fmtAlwaysK(t.contextUsed)}</td>
+        <td class="${t.cacheHitRate >= 70 ? 'ok' : (t.cacheHitRate > 0 && t.cacheHitRate < 50 ? 'warn' : '')}">${t.compacted ? '压缩' : `${t.cacheHitRate}%`}</td>
+        <td>${t.overallTokPerSec > 0 ? t.overallTokPerSec : '--'}</td>
+        <td>${t.ttftSec > 0 ? `${t.ttftSec}s` : '--'}</td>
+      </tr>
+    `;
+  }).join('') || '<tr><td colspan="6" style="text-align:center;color:var(--muted-fg)">暂无步骤记录</td></tr>';
 }
 
-function renderSparkline(turns, effLimit) {
-  const chart = document.getElementById('spark-chart');
-  const readout = document.getElementById('spark-readout');
-  if (!chart) return;
+/* ==================== RENDER: CALLS & DIAGNOSTICS TAB ==================== */
 
-  const list = turns.slice(-30);
-  if (list.length === 0) {
-    chart.innerHTML = '<div class="muted-xs">暂无逐轮记录</div>';
+function renderSparkChart(turns) {
+  const box = document.getElementById('spark-chart');
+  const valid = (turns || []).filter((t) => !t.compacted);
+  if (valid.length < 2) {
+    box.innerHTML = '<div class="muted-xs" style="text-align:center;padding-top:34px;">至少需要 2 轮数据以绘制趋势</div>';
     return;
   }
-
   const metric = state.sparkMetric;
-  const maxVal =
-    metric === 'contextUsed'
-      ? Math.max(effLimit, ...list.map((t) => Number(t.contextUsed || 0)))
-      : Math.max(1, ...list.map((t) => Number(t[metric] || 0)));
+  const vals = valid.map((t) => Number(t[metric] || 0));
+  const maxV = Math.max(...vals, 1);
+  const w = 320;
+  const h = 86;
+  const padX = 6;
+  const padY = 10;
+  const stepX = (w - padX * 2) / Math.max(1, valid.length - 1);
 
-  chart.innerHTML = list
-    .map((t, idx) => {
-      const val = Number(t[metric] || 0);
-      const hPct = Math.max(5, Math.min(100, (val / maxVal) * 100));
-      let barColor = 'var(--accent)';
-      if (metric === 'contextUsed') {
-        const r = effLimit > 0 ? (val / effLimit) * 100 : 0;
-        barColor = ctxColorByRatio(r);
-      } else if (metric === 'cacheReadTokens') {
-        barColor = t.cacheHitRate >= 70 ? 'var(--ok)' : t.cacheHitRate >= 40 ? 'var(--warn)' : 'var(--danger)';
-      } else if (metric === 'overallTokPerSec') {
-        barColor = 'var(--blue)';
-      } else if (metric === 'ttftSec') {
-        barColor = val >= 10 ? 'var(--warn)' : 'var(--purple)';
-      }
-
-      return `<div class="spark-col" data-idx="${idx}">
-        <div class="spark-bar ${t.compacted ? 'compact-bar' : ''}" style="height:${hPct}%;background:${barColor}"></div>
-      </div>`;
-    })
-    .join('');
-
-  chart.querySelectorAll('.spark-col').forEach((col) => {
-    col.addEventListener('mouseenter', () => {
-      const t = list[Number(col.dataset.idx)];
-      if (!t || !readout) return;
-      const tsStr = fmtTime(t.timestampMs);
-      if (t.compacted) {
-        readout.textContent = `#${t.turn} ${tsStr} · /compact → ${fmtAlwaysK(t.contextUsed)}`;
-        return;
-      }
-      readout.textContent = `#${t.turn} ${tsStr} · 上下文 ${fmtAlwaysK(t.contextUsed)}/${fmtAlwaysK(effLimit, { wholeIfExact: true })} · ${t.overallTokPerSec} t/s · TTFT ${t.ttftSec}s · 缓存 ${fmtCompact(t.cacheReadTokens)}`;
-    });
+  const pts = vals.map((v, i) => {
+    const x = padX + i * stepX;
+    const y = h - padY - (v / maxV) * (h - padY * 2);
+    return `${x.toFixed(1)},${y.toFixed(1)}`;
   });
-}
 
-function renderLiveQuotaMini() {
-  const card = document.getElementById('live-quota-card');
-  const rows = document.getElementById('live-quota-rows');
-  const groups = state.quotaData?.groups || [];
-  if (!card || !rows) return;
-  if (groups.length === 0) {
-    card.hidden = true;
-    return;
-  }
-  card.hidden = false;
-  rows.innerHTML = groups
-    .map((g) => {
-      const p5 = g.fiveHour ? g.fiveHour.remainingPercent : null;
-      const pw = g.weekly ? g.weekly.remainingPercent : null;
-      return `<div class="quota-mini-row">
-        <span><b>${escapeHtml(g.shortName)}</b></span>
-        <span class="quota-mini-pills">
-          ${p5 !== null ? `<span style="color:${quotaUsedColor(100 - p5)}">5h 余 ${p5.toFixed(1)}%</span>` : ''}
-          ${pw !== null ? `<span style="color:${quotaUsedColor(100 - pw)}">周 余 ${pw.toFixed(1)}%</span>` : ''}
-        </span>
-      </div>`;
-    })
-    .join('');
-}
+  const areaPts = `${padX},${h - padY} ${pts.join(' ')} ${(padX + (valid.length - 1) * stepX).toFixed(1)},${h - padY}`;
+  const lastVal = vals[vals.length - 1];
+  const lastLabel =
+    metric === 'contextUsed' ? fmtAlwaysK(lastVal)
+      : metric === 'cacheHitRate' ? `${lastVal}%`
+        : metric === 'ttftSec' ? `${lastVal}s`
+          : `${lastVal} tok/s`;
 
-// ==================== RENDERERS: ANALYTICS TAB ====================
-
-function renderAnalyticsOverview() {
-  const overviewEl = document.getElementById('analytics-overview');
-  const detailEl = document.getElementById('analytics-model-detail');
-  overviewEl.hidden = false;
-  detailEl.hidden = true;
-
-  const stats = state.statsData;
-  if (!stats) return;
-
-  const span = document.getElementById('stats-date-span');
-  if (span) span.textContent = `${stats.range.startDate} ~ ${stats.range.endDate}`;
-
-  const s = stats.summary;
-
-  document.getElementById('stats-kpis').innerHTML = `
-    <div class="kpi-card">
-      <div class="kpi-lbl">总 Token 消耗</div>
-      <div class="kpi-val" title="${s.totalTokens.toLocaleString()}">${fmtCompact(s.totalTokens)}</div>
-      <div class="kpi-sub">均轮 ${fmtCompact(s.avgTokensPerTurn)}</div>
-    </div>
-    <div class="kpi-card">
-      <div class="kpi-lbl">缓存读取总量</div>
-      <div class="kpi-val ${cacheClass(s.cacheHitRate)}" title="缓存命中率 ${s.cacheHitRate.toFixed(1)}%">${fmtCompact(s.cacheReadTokens)}</div>
-      <div class="kpi-sub">命中率 ${s.cacheHitRate.toFixed(1)}%</div>
-    </div>
-    <div class="kpi-card">
-      <div class="kpi-lbl">新输入 / 输出</div>
-      <div class="kpi-val">${fmtCompact(s.inputTokens)} / ${fmtCompact(s.outputTokens)}</div>
-      <div class="kpi-sub">提示合计 ${fmtCompact(s.totalPromptTokens)}</div>
-    </div>
-    <div class="kpi-card">
-      <div class="kpi-lbl">调用轮次</div>
-      <div class="kpi-val">${s.turns.toLocaleString()}</div>
-      <div class="kpi-sub">${s.conversations} 会话 · ${s.toolCalls.toLocaleString()} 工具</div>
-    </div>
+  box.innerHTML = `
+    <svg viewBox="0 0 ${w} ${h}" width="100%" height="${h}" preserveAspectRatio="none">
+      <polygon points="${areaPts}" fill="var(--accent)" opacity="0.14" />
+      <polyline points="${pts.join(' ')}" fill="none" stroke="var(--accent)" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" />
+      <text x="${w - 6}" y="13" text-anchor="end" fill="var(--muted-fg)" font-size="10" font-family="var(--mono)">最新: ${escapeHtml(lastLabel)}</text>
+    </svg>
   `;
+}
 
-  // Root vs subagent ratio (K/M labels, no %)
-  const ratioCard = document.getElementById('ratio-card');
-  if (s.totalTokens > 0) {
-    ratioCard.hidden = false;
-    const rootWidth = Math.round((s.rootTokens / s.totalTokens) * 100);
-    document.getElementById('ratio-text').textContent =
-      `主 ${fmtCompact(s.rootTokens)} · 子代理 ${fmtCompact(s.subagentTokens)}`;
-    document.getElementById('ratio-root').style.width = `${rootWidth}%`;
-    document.getElementById('ratio-sub').style.width = `${100 - rootWidth}%`;
-  } else {
-    ratioCard.hidden = true;
-  }
+function renderCallsTab(data) {
+  const tel = data?.telemetry;
+  if (!tel) return;
+  const latest = tel.latest || {};
+  const cum = tel.cumulative || {};
+  const effLimit = resolveEffectiveLimit(latest.contextLimit);
 
-  // Stacked Trend Chart
-  document.getElementById('trend-title').textContent =
-    stats.trend.granularity === 'hour' ? '24 小时消耗趋势' : '每日 Token 消耗趋势';
-  const buckets = stats.trend.buckets || [];
-  const trendChart = document.getElementById('trend-chart');
-  const trendReadout = document.getElementById('trend-readout');
+  document.getElementById('calls-speed').textContent = latest.overallTokPerSec > 0 ? `${latest.overallTokPerSec} tok/s` : '--';
+  document.getElementById('calls-stream').textContent = `流式 ${latest.streamTokPerSec > 0 ? latest.streamTokPerSec : '--'} tok/s`;
+  document.getElementById('calls-ttft').textContent = cum.avgTtftSec > 0 ? `${cum.avgTtftSec}s` : '--';
+  document.getElementById('calls-turns').textContent = `${cum.turns || 0} 轮 · ${cum.compactions || 0} 压缩`;
+  document.getElementById('calls-cost').textContent = fmtUsd(cum.costUsd);
+  document.getElementById('calls-saved').textContent = `缓存省 ${fmtUsd(cum.cacheSavedUsd)}`;
+  document.getElementById('calls-total-tok').textContent = fmtCompact(cum.totalTokens || 0);
+  document.getElementById('calls-think').textContent = `思考 ${fmtCompact(cum.thinkingTokens || 0)}`;
 
-  if (buckets.length === 0) {
-    trendChart.innerHTML = '<div class="muted-xs">选定时间范围内暂无消耗记录</div>';
-  } else {
-    const maxTok = Math.max(1, ...buckets.map((b) => b.totalTokens));
-    trendChart.innerHTML = buckets
-      .map((b, idx) => {
-        const hTotal = (b.totalTokens / maxTok) * 100;
-        const cPct = b.totalTokens > 0 ? (b.cacheReadTokens / b.totalTokens) * 100 : 0;
-        const iPct = b.totalTokens > 0 ? (b.inputTokens / b.totalTokens) * 100 : 0;
-        const oPct = Math.max(0, 100 - cPct - iPct);
-        const showTick =
-          buckets.length <= 10 ||
-          idx === 0 ||
-          idx === buckets.length - 1 ||
-          idx % Math.ceil(buckets.length / 6) === 0;
-        return `<div class="trend-col" data-idx="${idx}">
-          <div class="trend-slot">
-            ${
-              b.totalTokens > 0
-                ? `<div class="trend-stack" style="height:${Math.max(4, hTotal)}%">
-                    <div class="seg-out" style="height:${oPct}%"></div>
-                    <div class="seg-in" style="height:${iPct}%"></div>
-                    <div class="seg-cache" style="height:${cPct}%"></div>
-                  </div>`
-                : ''
-            }
-          </div>
-          <div class="trend-lbl">${showTick ? escapeHtml(b.label.slice(0, 5)) : ''}</div>
-        </div>`;
-      })
-      .join('');
+  renderSparkChart(tel.turns || []);
 
-    trendChart.querySelectorAll('.trend-col').forEach((col) => {
-      col.addEventListener('mouseenter', () => {
-        const b = buckets[Number(col.dataset.idx)];
-        if (b && trendReadout) {
-          trendReadout.textContent = `${b.label} · 总 ${fmtCompact(b.totalTokens)} · 缓存 ${fmtCompact(b.cacheReadTokens)} · 新输入 ${fmtCompact(b.inputTokens)} · 输出 ${fmtCompact(b.outputTokens)} (${b.turns} 轮)`;
-        }
-      });
-    });
-  }
+  // Filter
+  let rows = [...(tel.turns || [])];
+  if (state.callsFilter === 'slow') rows = rows.filter((t) => !t.compacted && t.ttftSec > 5);
+  else if (state.callsFilter === 'lowcache') rows = rows.filter((t) => !t.compacted && t.cacheHitRate < 50);
+  else if (state.callsFilter === 'highctx') rows = rows.filter((t) => !t.compacted && effLimit > 0 && (t.contextUsed / effLimit) >= 0.6);
+  else if (state.callsFilter === 'compact') rows = rows.filter((t) => t.compacted);
 
-  // Models table (K/M values, hover shows cache %)
-  const modelsBody = document.getElementById('models-tbody');
-  if (!stats.byModel.length) {
-    modelsBody.innerHTML = '<tr><td colspan="4" class="muted-xs">暂无模型记录</td></tr>';
-  } else {
-    modelsBody.innerHTML = stats.byModel
-      .map((m) => {
-        const clr = FAMILY_COLORS[m.family] || FAMILY_COLORS.other;
-        return `<tr class="clickable-row" data-model="${escapeHtml(m.model)}">
-          <td>
-            <div class="model-cell">
-              <span class="model-dot" style="background:${clr}"></span>
-              <span title="${escapeHtml(m.model)}">${escapeHtml(m.label)}</span>
-            </div>
-            <div class="model-share-bar"><div class="model-share-fill" style="width:${Math.max(2, m.sharePercent)}%;background:${clr}"></div></div>
-          </td>
-          <td class="num">${m.turns}</td>
-          <td class="num"><b>${fmtCompact(m.totalTokens)}</b></td>
-          <td class="num ${cacheClass(m.cacheHitRate)}" title="缓存命中率 ${m.cacheHitRate.toFixed(1)}%">${fmtCompact(m.cacheReadTokens)}</td>
-        </tr>`;
-      })
-      .join('');
+  // Sort
+  const key = state.callsSortKey;
+  const dir = state.callsSortDir === 'asc' ? 1 : -1;
+  rows.sort((a, b) => (Number(a[key] || 0) - Number(b[key] || 0)) * dir);
 
-    modelsBody.querySelectorAll('tr[data-model]').forEach((row) => {
-      row.addEventListener('click', () => {
-        state.selectedModel = row.dataset.model;
-        state.detailTab = 'turns';
-        state.detailPage = 1;
-        loadModelDetail();
-      });
-    });
-  }
+  document.getElementById('calls-filter-count').textContent = `${rows.length} / ${(tel.turns || []).length} 条`;
 
-  // Top Tools
-  const toolsList = document.getElementById('tools-list');
-  if (!stats.topTools.length) {
-    toolsList.innerHTML = '<div class="muted-xs">暂无工具调用记录</div>';
-  } else {
-    toolsList.innerHTML = stats.topTools
-      .map(
-        (t) => `<div class="tool-row">
-          <span class="tool-name" title="${escapeHtml(t.name)}">${escapeHtml(t.name)}</span>
-          <div class="bar-track"><div class="bar-fill" style="width:${Math.max(4, t.sharePercent)}%"></div></div>
-          <span class="tool-cnt">${t.count}</span>
-        </div>`
-      )
-      .join('');
-  }
+  document.querySelectorAll('#tab-calls th[data-sort]').forEach((th) => {
+    th.classList.toggle('sorted', th.dataset.sort === state.callsSortKey);
+  });
+
+  const tbody = document.getElementById('calls-turns-tbody');
+  tbody.innerHTML = rows.map((t) => {
+    const cls = t.compacted ? 'row-compact' : (t.ttftSec > 5 ? 'row-slow' : '');
+    const outTitle = t.thinkingTokens > 0 ? `思考 ${t.thinkingTokens} / 可见 ${t.visibleOutTokens}` : '';
+    return `
+      <tr class="${cls}">
+        <td>${t.compacted ? '⚡' : `#${t.turn}`}</td>
+        <td>${fmtTime(t.timestampMs)}</td>
+        <td>${fmtAlwaysK(t.contextUsed)}</td>
+        <td class="${t.cacheHitRate >= 70 ? 'ok' : (t.cacheHitRate > 0 && t.cacheHitRate < 50 ? 'warn' : '')}">${t.compacted ? '压缩' : `${t.cacheHitRate}%`}</td>
+        <td>${t.overallTokPerSec > 0 ? t.overallTokPerSec : '--'}</td>
+        <td>${t.ttftSec > 0 ? `${t.ttftSec}s` : '--'}</td>
+        <td title="${escapeHtml(outTitle)}">${fmtCompact(t.outputTokens)}</td>
+        <td>${t.costUsd > 0 ? fmtUsd(t.costUsd) : '--'}</td>
+      </tr>
+    `;
+  }).join('') || '<tr><td colspan="8" style="text-align:center;color:var(--muted-fg)">当前筛选无匹配记录</td></tr>';
+}
+
+/* ==================== RENDER: ANALYTICS TAB ==================== */
+
+function renderAnalytics(stats) {
+  if (!stats) return;
+  const s = stats.summary || {};
+  document.getElementById('kpi-total-tokens').textContent = fmtCompact(s.totalTokens || 0);
+  document.getElementById('kpi-convos').textContent = `${s.conversations || 0} 会话`;
+  document.getElementById('kpi-cache-rate').textContent = `${Number(s.cacheHitRate || 0).toFixed(1)}%`;
+  document.getElementById('kpi-cache-read').textContent = `读 ${fmtCompact(s.cacheReadTokens || 0)}`;
+  document.getElementById('kpi-cost-usd').textContent = fmtUsd(s.costUsd || 0);
+  document.getElementById('kpi-saved-usd').textContent = `缓存省 ${fmtUsd(s.cacheSavedUsd || 0)}`;
+  document.getElementById('kpi-turns').textContent = String(s.turns || 0);
+  document.getElementById('kpi-sub-split').textContent = `主 ${s.rootTurns || 0} / 子 ${s.subagentTurns || 0}`;
+
+  // Trend chart
+  const buckets = stats.trend?.buckets || [];
+  document.getElementById('trend-title').textContent = stats.trend?.granularity === 'hour' ? '按小时消耗趋势' : '按日消耗趋势';
+  document.getElementById('trend-range-label').textContent = `${stats.range?.startDate || ''} ~ ${stats.range?.endDate || ''}`;
+  const maxB = Math.max(...buckets.map((b) => b.totalTokens || 0), 1);
+  const trendEl = document.getElementById('trend-chart');
+  const showEvery = buckets.length > 14 ? Math.ceil(buckets.length / 7) : 1;
+  trendEl.innerHTML = buckets.map((b, idx) => {
+    const hPct = Math.max(2, ((b.totalTokens || 0) / maxB) * 100);
+    const lbl = idx % showEvery === 0 ? b.label : '';
+    return `
+      <div class="trend-col" title="${escapeHtml(b.key)}: ${fmtCompact(b.totalTokens)} tok · 缓存 ${b.cacheHitRate}% · ${b.turns} 轮">
+        <div class="trend-bar-wrap">
+          <div class="trend-bar" style="height:${hPct.toFixed(1)}%"></div>
+        </div>
+        <span class="trend-lbl">${escapeHtml(lbl)}</span>
+      </div>
+    `;
+  }).join('') || '<div class="muted-xs">暂无趋势数据</div>';
+
+  // Models
+  const modelEl = document.getElementById('model-list');
+  modelEl.innerHTML = (stats.byModel || []).map((m) => {
+    const col = FAMILY_COLORS[m.family] || FAMILY_COLORS.other;
+    return `
+      <div class="bar-row clickable" data-model="${escapeHtml(m.model)}">
+        <div class="bar-row-top">
+          <span class="bar-name">${escapeHtml(m.label)}</span>
+          <span class="bar-val">${fmtCompact(m.totalTokens)} · ${fmtUsd(m.costUsd)} · 缓存 ${m.cacheHitRate}%</span>
+        </div>
+        <div class="bar-track">
+          <div class="bar-fill" style="width:${Math.max(2, m.sharePercent)}%;background:${col}"></div>
+        </div>
+      </div>
+    `;
+  }).join('') || '<div class="muted-xs">暂无模型记录</div>';
+
+  // Workspaces
+  const wsEl = document.getElementById('workspace-list');
+  wsEl.innerHTML = (stats.byWorkspace || []).map((w) => `
+    <div class="bar-row">
+      <div class="bar-row-top">
+        <span class="bar-name">${escapeHtml(w.workspace)}</span>
+        <span class="bar-val">${fmtCompact(w.totalTokens)} · ${fmtUsd(w.costUsd)} · ${w.conversations} 会话</span>
+      </div>
+      <div class="bar-track">
+        <div class="bar-fill" style="width:${Math.max(2, w.sharePercent)}%;background:var(--teal)"></div>
+      </div>
+    </div>
+  `).join('') || '<div class="muted-xs">暂无工作区数据</div>';
 
   // Top Conversations
-  const convosList = document.getElementById('top-convos-list');
-  if (!stats.topConversations.length) {
-    convosList.innerHTML = '<div class="muted-xs">暂无会话记录</div>';
-  } else {
-    convosList.innerHTML = stats.topConversations
-      .map(
-        (c) => `<div class="convo-row">
-          <div class="convo-row-top">
-            <span class="convo-title" title="${escapeHtml(c.title)}">${c.isSubagent ? '[子代理] ' : ''}${escapeHtml(c.title)}</span>
-            <span class="convo-tok">${fmtCompact(c.totalTokens)}</span>
-          </div>
-          <div class="convo-row-bot">
-            <span>${escapeHtml(c.primaryModel)} · ${c.turns} 轮 · 缓存 <b class="${cacheClass(c.cacheHitRate)}" title="命中率 ${c.cacheHitRate}%">${fmtCompact(c.cacheReadTokens)}</b></span>
-            <span class="convo-actions">
-              <button type="button" class="link-btn btn-inspect-cid" data-cid="${escapeHtml(c.conversationId)}">遥测</button>
-              ${
-                window.sidecar?.ui?.toggleConversation
-                  ? `<button type="button" class="link-btn btn-jump-cid" data-cid="${escapeHtml(c.conversationId)}">打开</button>`
-                  : ''
-              }
-            </span>
-          </div>
-        </div>`
-      )
-      .join('');
+  const convoEl = document.getElementById('convo-rank-list');
+  convoEl.innerHTML = (stats.topConversations || []).map((c) => `
+    <div class="rank-item" data-cid="${escapeHtml(c.conversationId)}">
+      <div class="rank-left">
+        <div class="rank-title">${escapeHtml(c.title)}</div>
+        <div class="rank-sub">${escapeHtml(c.primaryModel)} · ${c.turns}轮 · 缓存 ${c.cacheHitRate}%</div>
+      </div>
+      <div class="rank-right">
+        <div>${fmtCompact(c.totalTokens)}</div>
+        <div class="muted-xs">${fmtUsd(c.costUsd)}</div>
+      </div>
+    </div>
+  `).join('') || '<div class="muted-xs">暂无会话数据</div>';
 
-    convosList.querySelectorAll('.btn-inspect-cid').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        state.selectedConversationId = btn.dataset.cid;
-        switchTab('live');
-        loadLive();
-      });
-    });
-    convosList.querySelectorAll('.btn-jump-cid').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        window.sidecar?.ui?.toggleConversation?.(btn.dataset.cid);
-      });
-    });
-  }
+  // Top Tools
+  document.getElementById('tool-total-label').textContent = `共 ${s.toolCalls || 0} 次`;
+  const toolEl = document.getElementById('tool-list');
+  toolEl.innerHTML = (stats.topTools || []).map((t) => `
+    <div class="bar-row">
+      <div class="bar-row-top">
+        <span class="bar-name">${escapeHtml(t.name)}</span>
+        <span class="bar-val">${t.count} 次 (${t.sharePercent}%)</span>
+      </div>
+      <div class="bar-track">
+        <div class="bar-fill" style="width:${Math.max(2, t.sharePercent)}%;background:var(--purple)"></div>
+      </div>
+    </div>
+  `).join('') || '<div class="muted-xs">暂无工具调用</div>';
 }
 
-function renderModelDetail() {
-  const overviewEl = document.getElementById('analytics-overview');
-  const detailEl = document.getElementById('analytics-model-detail');
-  overviewEl.hidden = true;
-  detailEl.hidden = false;
+function renderModelDetail(detail) {
+  const card = document.getElementById('model-detail-card');
+  if (!detail) { card.hidden = true; return; }
+  card.hidden = false;
+  document.getElementById('detail-model-title').textContent = `${detail.modelLabel} 明细`;
+  const listEl = document.getElementById('detail-list');
+  const items = detail.items || [];
 
-  const d = state.modelDetail;
-  if (!d) return;
-
-  document.getElementById('detail-model-title').textContent = d.label;
-  document.getElementById('stats-date-span').textContent = `${d.range.startDate} ~ ${d.range.endDate}`;
-
-  const s = d.summary;
-  document.getElementById('detail-kpis').innerHTML = `
-    <div class="kpi-card">
-      <div class="kpi-lbl">模型总消耗</div>
-      <div class="kpi-val">${fmtCompact(s.totalTokens)}</div>
-      <div class="kpi-sub">均轮 ${fmtCompact(s.avgTokensPerTurn)}</div>
-    </div>
-    <div class="kpi-card">
-      <div class="kpi-lbl">缓存读取</div>
-      <div class="kpi-val ${cacheClass(s.cacheHitRate)}">${fmtCompact(s.cacheReadTokens)}</div>
-      <div class="kpi-sub">命中率 ${s.cacheHitRate.toFixed(1)}%</div>
-    </div>
-    <div class="kpi-card">
-      <div class="kpi-lbl">新输入 / 输出</div>
-      <div class="kpi-val">${fmtCompact(s.inputTokens)} / ${fmtCompact(s.outputTokens)}</div>
-      <div class="kpi-sub">主 ${s.rootTurns} · 子 ${s.subagentTurns}</div>
-    </div>
-    <div class="kpi-card">
-      <div class="kpi-lbl">关联会话</div>
-      <div class="kpi-val">${s.conversations}</div>
-      <div class="kpi-sub">${s.turns} 轮 · ${s.toolCalls} 工具</div>
-    </div>
-  `;
-
-  const toolsCard = document.getElementById('detail-tools-card');
-  if (d.topTools.length > 0) {
-    toolsCard.hidden = false;
-    document.getElementById('detail-tools-chips').innerHTML = d.topTools
-      .map((t) => `<span class="chip">${escapeHtml(t.name)} <b>${t.count}</b></span>`)
-      .join('');
+  if (state.detailTab === 'turns') {
+    listEl.innerHTML = items.map((it) => `
+      <div class="rank-item" data-cid="${escapeHtml(it.conversationId)}">
+        <div class="rank-left">
+          <div class="rank-title">${escapeHtml(it.title)}</div>
+          <div class="rank-sub">${fmtTime(it.tsMs)} · 读 ${fmtCompact(it.cacheReadTokens)} / 新 ${fmtCompact(it.inputTokens)} / 出 ${fmtCompact(it.outputTokens)}</div>
+        </div>
+        <div class="rank-right">${fmtCompact(it.totalTokens)}</div>
+      </div>
+    `).join('') || '<div class="muted-xs">无调用记录</div>';
   } else {
-    toolsCard.hidden = true;
+    listEl.innerHTML = items.map((it) => `
+      <div class="rank-item" data-cid="${escapeHtml(it.conversationId)}">
+        <div class="rank-left">
+          <div class="rank-title">${escapeHtml(it.title)}</div>
+          <div class="rank-sub">${it.turns} 轮 · 缓存 ${it.cacheHitRate}%</div>
+        </div>
+        <div class="rank-right">${fmtCompact(it.totalTokens)}</div>
+      </div>
+    `).join('') || '<div class="muted-xs">无会话记录</div>';
   }
 
-  document.querySelectorAll('#detail-tab-btns .seg-btn').forEach((btn) => {
-    btn.classList.toggle('active', btn.dataset.dtab === d.tab);
-    if (btn.dataset.dtab === 'turns') btn.textContent = `调用明细 (${d.pagination.turnsTotal})`;
-    if (btn.dataset.dtab === 'conversations') btn.textContent = `按对话 (${d.pagination.conversationsTotal})`;
-  });
-
-  document.getElementById('detail-page-meta').textContent = `共 ${d.pagination.totalItems} 条`;
-  document.getElementById('detail-page-info').textContent = `第 ${d.pagination.page} / ${d.pagination.totalPages} 页`;
-  document.getElementById('btn-page-prev').disabled = d.pagination.page <= 1;
-  document.getElementById('btn-page-next').disabled = d.pagination.page >= d.pagination.totalPages;
-
-  const thead = document.getElementById('detail-thead');
-  const tbody = document.getElementById('detail-tbody');
-
-  if (d.tab === 'turns') {
-    thead.innerHTML = '<tr><th>时间</th><th>对话</th><th class="num">总消耗</th><th class="num">缓存</th></tr>';
-    tbody.innerHTML = d.items.length
-      ? d.items
-          .map(
-            (it) => `<tr>
-              <td class="ts-col">${fmtDateTime(it.tsMs)}</td>
-              <td title="${escapeHtml(it.title)}">${escapeHtml(it.title.slice(0, 20))}</td>
-              <td class="num"><b>${fmtCompact(it.totalTokens)}</b></td>
-              <td class="num ${cacheClass(it.cacheHitRate)}" title="命中率 ${it.cacheHitRate.toFixed(1)}%">${fmtCompact(it.cacheReadTokens)}</td>
-            </tr>`
-          )
-          .join('')
-      : '<tr><td colspan="4" class="muted-xs">暂无记录</td></tr>';
-  } else {
-    thead.innerHTML = '<tr><th>对话</th><th class="num">轮次</th><th class="num">总消耗</th><th class="num">缓存</th></tr>';
-    tbody.innerHTML = d.items.length
-      ? d.items
-          .map(
-            (c) => `<tr class="clickable-row" data-cid="${escapeHtml(c.conversationId)}">
-              <td title="${escapeHtml(c.title)}">${escapeHtml(c.title.slice(0, 22))}</td>
-              <td class="num">${c.turns}</td>
-              <td class="num"><b>${fmtCompact(c.totalTokens)}</b></td>
-              <td class="num ${cacheClass(c.cacheHitRate)}" title="命中率 ${c.cacheHitRate.toFixed(1)}%">${fmtCompact(c.cacheReadTokens)}</td>
-            </tr>`
-          )
-          .join('')
-      : '<tr><td colspan="4" class="muted-xs">暂无记录</td></tr>';
-
-    tbody.querySelectorAll('tr[data-cid]').forEach((row) => {
-      row.addEventListener('click', () => {
-        state.selectedConversationId = row.dataset.cid;
-        switchTab('live');
-        loadLive();
-      });
-    });
-  }
+  document.getElementById('detail-page-info').textContent = `${detail.page || 1} / ${detail.totalPages || 1}`;
+  document.getElementById('btn-detail-prev').disabled = (detail.page || 1) <= 1;
+  document.getElementById('btn-detail-next').disabled = (detail.page || 1) >= (detail.totalPages || 1);
 }
 
-// ==================== RENDERERS: QUOTA TAB ====================
+/* ==================== RENDER: QUOTA TAB ==================== */
 
-function renderQuotaTab() {
-  const listEl = document.getElementById('quota-list');
-  const emptyEl = document.getElementById('quota-empty');
-  const groups = state.quotaData?.groups || [];
+function renderQuotaTab(quota) {
+  const listEl = document.getElementById('quota-pools-list');
+  const metaEl = document.getElementById('quota-meta-line');
+  const pools = quota?.pools || [];
 
-  if (groups.length === 0) {
-    listEl.innerHTML = '';
-    emptyEl.hidden = false;
+  if (quota?.fetchedAt) {
+    metaEl.textContent = `最近同步：${fmtTime(quota.fetchedAt)}${quota.cached ? '（缓存）' : ''}`;
+  }
+
+  if (!pools.length) {
+    listEl.innerHTML = `<div class="empty-card">${escapeHtml(quota?.error || '暂未获取到额度池信息')}</div>`;
     return;
   }
-  emptyEl.hidden = true;
 
-  const renderBucket = (label, bucket) => {
-    if (!bucket) return '';
-    const rem = Math.max(0, Math.min(100, Number(bucket.remainingPercent ?? 100)));
-    const used = Math.max(0, Math.min(100, Number(bucket.usedPercent ?? 100 - rem)));
-    const clr = quotaUsedColor(used);
-    const reset = fmtResetCountdown(bucket.resetTime);
-    return `<div class="quota-bucket">
-      <div class="quota-bucket-row">
-        <span><b>${label}</b> <span class="muted-xs">${escapeHtml(reset)}</span></span>
-        <span class="quota-bucket-val" style="color:${clr}">余 ${rem.toFixed(1)}% <span class="muted-xs">(已用 ${used.toFixed(1)}%)</span></span>
-      </div>
-      <div class="bar-track"><div class="bar-fill" style="width:${Math.max(2, rem)}%;background:${clr}"></div></div>
-      ${bucket.description ? `<div class="muted-xs">${escapeHtml(bucket.description)}</div>` : ''}
-    </div>`;
-  };
-
-  listEl.innerHTML = groups
-    .map(
-      (g) => `<div class="quota-card">
-        <div class="quota-group-head">
-          <div class="quota-group-title">${escapeHtml(g.displayName)}</div>
-          ${g.modelsSummary ? `<div class="quota-group-models">${escapeHtml(g.modelsSummary)}</div>` : ''}
+  listEl.innerHTML = pools.map((p) => {
+    const windows = [];
+    if (p.fiveHour || p.shortWindow) {
+      const w = p.fiveHour || p.shortWindow;
+      windows.push({ label: '5 小时滑动窗口', pct: Math.round(Number(w.remainingPercent ?? w.percentRemaining ?? 0)), reset: w.resetTime });
+    }
+    if (p.weekly || p.longWindow) {
+      const w = p.weekly || p.longWindow;
+      windows.push({ label: '周额度池', pct: Math.round(Number(w.remainingPercent ?? w.percentRemaining ?? 0)), reset: w.resetTime });
+    }
+    return `
+      <div class="quota-pool">
+        <div class="quota-pool-head">
+          <span>${escapeHtml(p.label || p.name || 'Quota Pool')}</span>
+          <span class="muted-xs">${escapeHtml(p.tier || '')}</span>
         </div>
-        ${renderBucket('5 小时滑动窗口', g.fiveHour)}
-        ${renderBucket('周额度池', g.weekly)}
-      </div>`
-    )
-    .join('');
+        ${windows.map((w) => `
+          <div class="quota-win">
+            <div class="quota-win-row">
+              <span>${w.label}</span>
+              <span><b>${w.pct}%</b>${w.reset ? ` · ${fmtResetCountdown(w.reset)}后重置` : ''}</span>
+            </div>
+            <div class="bar-track">
+              <div class="bar-fill" style="width:${Math.max(0, Math.min(100, w.pct))}%;background:${colorForQuotaPct(w.pct)}"></div>
+            </div>
+          </div>
+        `).join('')}
+      </div>
+    `;
+  }).join('');
 }
 
-// ==================== INTERACTIONS & LIFECYCLE ====================
+/* ==================== EXPORT (MARKDOWN / CSV) ==================== */
 
-function switchTab(tabId) {
-  state.activeTab = tabId;
-  document.querySelectorAll('.tab-btn').forEach((btn) => {
-    const active = btn.dataset.tab === tabId;
-    btn.classList.toggle('active', active);
-    btn.setAttribute('aria-selected', String(active));
-  });
-  document.querySelectorAll('.tab-panel').forEach((panel) => {
-    panel.classList.toggle('active', panel.id === `tab-${tabId}`);
-  });
-  if (tabId === 'live') {
-    loadLive();
-  } else if (tabId === 'analytics') {
-    loadAnalytics();
-  } else if (tabId === 'quota') {
-    if (state.quotaData) renderQuotaTab();
-    loadQuota({ force: false });
+function exportAnalyticsMarkdown() {
+  const st = state.statsData;
+  if (!st) { showToast('暂无可导出数据'); return; }
+  const s = st.summary || {};
+  const lines = [
+    `# Antigravity 用量汇总 (${st.range?.startDate} ~ ${st.range?.endDate})`,
+    '',
+    `- **总消耗**: ${fmtCompact(s.totalTokens)} (${(s.totalTokens || 0).toLocaleString()} tokens)`,
+    `- **缓存命中率**: ${s.cacheHitRate}%（缓存读 ${fmtCompact(s.cacheReadTokens)} / 新输入 ${fmtCompact(s.inputTokens)} / 输出 ${fmtCompact(s.outputTokens)}）`,
+    `- **预估费用**: ${fmtUsd(s.costUsd)}（缓存节省 ${fmtUsd(s.cacheSavedUsd)}）`,
+    `- **会话 / 轮次**: ${s.conversations} 会话 · ${s.turns} 轮（主 ${s.rootTurns} / 子 ${s.subagentTurns}）`,
+    '',
+    '## 模型分布',
+    '| 模型 | Token | 占比 | 缓存命中 | 预估费用 |',
+    '| :--- | ---: | ---: | ---: | ---: |',
+    ...(st.byModel || []).map((m) => `| ${m.label} | ${fmtCompact(m.totalTokens)} | ${m.sharePercent}% | ${m.cacheHitRate}% | ${fmtUsd(m.costUsd)} |`),
+  ];
+  const md = lines.join('\n');
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    navigator.clipboard.writeText(md).then(() => showToast('已复制 Markdown 报告')).catch(() => showToast('复制失败'));
+  } else {
+    showToast('当前环境不支持剪贴板');
   }
 }
 
-function bindEvents() {
+function exportAnalyticsCsv() {
+  const st = state.statsData;
+  if (!st) { showToast('暂无可导出数据'); return; }
+  const header = 'Model,Turns,InputTokens,CacheReadTokens,OutputTokens,TotalTokens,CacheHitRate%,EstCostUSD,CacheSavedUSD';
+  const rows = (st.byModel || []).map((m) =>
+    `"${String(m.label).replace(/"/g, '""')}",${m.turns},${m.inputTokens},${m.cacheReadTokens},${m.outputTokens},${m.totalTokens},${m.cacheHitRate},${m.costUsd},${m.cacheSavedUsd}`
+  );
+  const blob = new Blob(['\uFEFF' + [header, ...rows].join('\n')], { type: 'text/csv;charset=utf-8;' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = `agy-telemetry-${st.range?.startDate || 'report'}.csv`;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+  showToast('已导出 CSV 报表');
+}
+
+/* ==================== DATA LOADING ==================== */
+
+async function fetchLive({ forceQuota = false } = {}) {
+  try {
+    const qs = new URLSearchParams();
+    if (state.selectedConversationId) qs.set('conversationId', state.selectedConversationId);
+    if (forceQuota) qs.set('forceQuota', '1');
+    const res = await apiFetch(`/api/live?${qs.toString()}`);
+    if (!res.ok) return;
+    const data = await res.json();
+    state.liveData = data;
+    if (!state.selectedConversationId && data.conversationId) {
+      state.selectedConversationId = data.conversationId;
+    }
+    if (data.quota) state.quotaData = data.quota;
+    renderOverview(data);
+    if (state.activeTab === 'calls') renderCallsTab(data);
+    if (state.activeTab === 'quota' && data.quota) renderQuotaTab(data.quota);
+  } catch (err) {
+    console.error('[telemetry] fetchLive failed:', err);
+  }
+}
+
+async function fetchStats() {
+  const loadingEl = document.getElementById('stats-loading');
+  const bodyEl = document.getElementById('stats-body');
+  loadingEl.hidden = false;
+  bodyEl.style.opacity = '0.5';
+  try {
+    const qs = new URLSearchParams({ preset: state.preset });
+    if (state.preset === 'custom') {
+      qs.set('start', state.startDate);
+      qs.set('end', state.endDate);
+    }
+    const res = await apiFetch(`/api/stats?${qs.toString()}`);
+    if (!res.ok) return;
+    const data = await res.json();
+    state.statsData = data.stats;
+    renderAnalytics(data.stats);
+  } finally {
+    loadingEl.hidden = true;
+    bodyEl.style.opacity = '1';
+  }
+}
+
+async function fetchModelDetail() {
+  if (!state.selectedModel) return;
+  const qs = new URLSearchParams({
+    model: state.selectedModel,
+    preset: state.preset,
+    tab: state.detailTab,
+    page: String(state.detailPage),
+    pageSize: '8',
+  });
+  if (state.preset === 'custom') {
+    qs.set('start', state.startDate);
+    qs.set('end', state.endDate);
+  }
+  const res = await apiFetch(`/api/stats/model?${qs.toString()}`);
+  if (!res.ok) return;
+  const data = await res.json();
+  state.modelDetail = data.detail;
+  renderModelDetail(data.detail);
+}
+
+async function fetchQuota({ force = true } = {}) {
+  const res = await apiFetch(`/api/quota?force=${force ? '1' : '0'}`);
+  if (!res.ok) return;
+  const data = await res.json();
+  state.quotaData = data.quota;
+  renderQuotaTab(data.quota);
+  renderHomeQuota(data.quota);
+}
+
+/* ==================== NAVIGATION & EVENTS ==================== */
+
+function switchTab(tab) {
+  state.activeTab = tab;
+  document.querySelectorAll('.tab-btn').forEach((btn) => {
+    const active = btn.dataset.tab === tab;
+    btn.classList.toggle('active', active);
+    btn.setAttribute('aria-selected', active ? 'true' : 'false');
+  });
+  document.querySelectorAll('.tab-panel').forEach((p) => {
+    p.classList.toggle('active', p.id === `tab-${tab}`);
+  });
+  if (tab === 'calls' && state.liveData) renderCallsTab(state.liveData);
+  if (tab === 'analytics') void fetchStats();
+  if (tab === 'quota') {
+    if (state.quotaData) renderQuotaTab(state.quotaData);
+    else void fetchQuota({ force: false });
+  }
+}
+
+function initEvents() {
   document.querySelectorAll('.tab-btn').forEach((btn) => {
     btn.addEventListener('click', () => switchTab(btn.dataset.tab));
   });
 
-  document.getElementById('btn-refresh').addEventListener('click', async () => {
-    const btn = document.getElementById('btn-refresh');
-    btn.classList.add('spinning');
-    try {
-      if (state.activeTab === 'live') await loadLive({ forceQuota: true });
-      else if (state.activeTab === 'analytics') await loadAnalytics();
-      else await loadQuota({ force: true });
-    } finally {
-      setTimeout(() => btn.classList.remove('spinning'), 300);
-    }
-  });
+  document.getElementById('btn-goto-calls').addEventListener('click', () => switchTab('calls'));
+  document.getElementById('home-quota-card').addEventListener('click', () => switchTab('quota'));
 
-  const autoBtn = document.getElementById('btn-auto-poll');
-  autoBtn.classList.add('active');
-  autoBtn.addEventListener('click', () => {
+  const pollBtn = document.getElementById('btn-auto-poll');
+  pollBtn.classList.add('active');
+  pollBtn.addEventListener('click', () => {
     state.autoPoll = !state.autoPoll;
-    autoBtn.classList.toggle('active', state.autoPoll);
+    pollBtn.classList.toggle('active', state.autoPoll);
     document.getElementById('auto-poll-label').textContent = state.autoPoll ? 'AUTO' : 'PAUSED';
     document.getElementById('live-dot').classList.toggle('paused', !state.autoPoll);
   });
 
-  const editorEl = document.getElementById('ctx-limit-editor');
-  const limitInput = document.getElementById('input-ctx-limit-k');
-  const closeLimitEditor = () => {
-    if (editorEl) editorEl.hidden = true;
-  };
-  const applyLimitInput = () => {
-    const raw = (limitInput?.value || '').trim();
-    const num = raw === '' ? 0 : Number(raw);
-    if (!Number.isFinite(num) || num < 0) return;
-    state.customContextLimitK = Math.round(num);
-    saveCustomContextLimitK(state.customContextLimitK);
-    closeLimitEditor();
-    renderLive();
-  };
-
-  document.getElementById('btn-edit-ctx-limit').addEventListener('click', () => {
-    if (!editorEl) return;
-    const willOpen = editorEl.hidden;
-    editorEl.hidden = !willOpen;
-    if (willOpen && limitInput) {
-      const nativeK = Math.round(Number(state.liveData?.telemetry?.latest?.contextLimit || 512000) / 1000);
-      limitInput.value = String(state.customContextLimitK > 0 ? state.customContextLimitK : nativeK);
-      limitInput.focus();
-      limitInput.select();
-    }
+  document.getElementById('btn-refresh').addEventListener('click', () => {
+    if (state.activeTab === 'analytics') void fetchStats();
+    else if (state.activeTab === 'quota') void fetchQuota({ force: true });
+    else void fetchLive({ forceQuota: true });
   });
-
-  document.getElementById('btn-save-ctx-limit').addEventListener('click', applyLimitInput);
-  document.getElementById('btn-reset-ctx-limit').addEventListener('click', () => {
-    state.customContextLimitK = 0;
-    saveCustomContextLimitK(0);
-    closeLimitEditor();
-    renderLive();
-  });
-  if (limitInput) {
-    limitInput.addEventListener('keydown', (e) => {
-      if (e.key === 'Enter') applyLimitInput();
-      else if (e.key === 'Escape') closeLimitEditor();
-    });
-  }
 
   document.getElementById('convo-select').addEventListener('change', (e) => {
     state.selectedConversationId = e.target.value;
-    loadLive();
+    void fetchLive();
   });
 
   document.getElementById('btn-follow-host').addEventListener('click', () => {
     if (state.hostConversationId) {
       state.selectedConversationId = state.hostConversationId;
-      loadLive();
+      void fetchLive();
     }
   });
 
+  // Context Limit Editor
+  const editor = document.getElementById('ctx-limit-editor');
+  const inputK = document.getElementById('input-ctx-limit-k');
+  document.getElementById('btn-edit-ctx-limit').addEventListener('click', () => {
+    editor.hidden = !editor.hidden;
+    if (!editor.hidden) {
+      inputK.value = state.customContextLimitK > 0 ? String(state.customContextLimitK) : '';
+      inputK.focus();
+    }
+  });
+  document.getElementById('btn-save-ctx-limit').addEventListener('click', () => {
+    const v = Number(inputK.value);
+    if (Number.isFinite(v) && v >= 10) {
+      state.customContextLimitK = Math.round(v);
+      saveCustomContextLimitK(state.customContextLimitK);
+      editor.hidden = true;
+      if (state.liveData) renderOverview(state.liveData);
+    }
+  });
+  document.getElementById('btn-reset-ctx-limit').addEventListener('click', () => {
+    state.customContextLimitK = 0;
+    saveCustomContextLimitK(0);
+    editor.hidden = true;
+    if (state.liveData) renderOverview(state.liveData);
+  });
+
+  // Calls tab: spark metric & filters & sorting
   document.querySelectorAll('#spark-metric-tabs .seg-btn').forEach((btn) => {
     btn.addEventListener('click', () => {
       state.sparkMetric = btn.dataset.metric;
-      document.querySelectorAll('#spark-metric-tabs .seg-btn').forEach((b) => {
-        b.classList.toggle('active', b === btn);
-      });
-      if (state.liveData?.telemetry?.turns) {
-        const effLimit = resolveEffectiveLimit(state.liveData.telemetry.latest?.contextLimit);
-        renderSparkline(state.liveData.telemetry.turns, effLimit);
-      }
+      document.querySelectorAll('#spark-metric-tabs .seg-btn').forEach((b) => b.classList.toggle('active', b === btn));
+      if (state.liveData) renderSparkChart(state.liveData.telemetry?.turns || []);
     });
   });
 
-  document.getElementById('btn-goto-quota').addEventListener('click', () => switchTab('quota'));
-  document.getElementById('btn-refresh-quota').addEventListener('click', () => loadQuota({ force: true }));
+  document.querySelectorAll('#calls-filter-pills .pill-btn').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      state.callsFilter = btn.dataset.filter;
+      document.querySelectorAll('#calls-filter-pills .pill-btn').forEach((b) => b.classList.toggle('active', b === btn));
+      if (state.liveData) renderCallsTab(state.liveData);
+    });
+  });
 
-  // Analytics range presets
+  document.querySelectorAll('#tab-calls th[data-sort]').forEach((th) => {
+    th.addEventListener('click', () => {
+      const k = th.dataset.sort;
+      if (state.callsSortKey === k) state.callsSortDir = state.callsSortDir === 'desc' ? 'asc' : 'desc';
+      else { state.callsSortKey = k; state.callsSortDir = 'desc'; }
+      if (state.liveData) renderCallsTab(state.liveData);
+    });
+  });
+
+  // Analytics presets & exports
   document.getElementById('date-start').value = state.startDate;
   document.getElementById('date-end').value = state.endDate;
-
-  document.querySelectorAll('#preset-tabs .seg-btn').forEach((btn) => {
+  document.querySelectorAll('#preset-pills .pill-btn').forEach((btn) => {
     btn.addEventListener('click', () => {
       state.preset = btn.dataset.preset;
-      state.detailPage = 1;
-      document.querySelectorAll('#preset-tabs .seg-btn').forEach((b) => {
-        b.classList.toggle('active', b === btn);
-      });
-      document.getElementById('custom-dates-row').hidden = state.preset !== 'custom';
-      if (state.preset !== 'custom') loadAnalytics();
+      document.querySelectorAll('#preset-pills .pill-btn').forEach((b) => b.classList.toggle('active', b === btn));
+      document.getElementById('custom-range-box').hidden = state.preset !== 'custom';
+      if (state.preset !== 'custom') void fetchStats();
     });
   });
-
-  document.getElementById('btn-apply-dates').addEventListener('click', () => {
+  document.getElementById('btn-apply-range').addEventListener('click', () => {
     state.startDate = document.getElementById('date-start').value;
     state.endDate = document.getElementById('date-end').value;
+    void fetchStats();
+  });
+  document.getElementById('btn-export-md').addEventListener('click', exportAnalyticsMarkdown);
+  document.getElementById('btn-export-csv').addEventListener('click', exportAnalyticsCsv);
+
+  // Model drilldown & conversation click
+  document.getElementById('model-list').addEventListener('click', (e) => {
+    const row = e.target.closest('.bar-row[data-model]');
+    if (!row) return;
+    state.selectedModel = row.dataset.model;
     state.detailPage = 1;
-    loadAnalytics();
+    void fetchModelDetail();
   });
-
-  // Model drilldown
-  document.getElementById('btn-back-overview').addEventListener('click', () => {
+  document.getElementById('btn-close-detail').addEventListener('click', () => {
     state.selectedModel = null;
-    loadAnalytics();
+    document.getElementById('model-detail-card').hidden = true;
   });
-
-  document.querySelectorAll('#detail-tab-btns .seg-btn').forEach((btn) => {
+  document.querySelectorAll('#detail-tabs .seg-btn').forEach((btn) => {
     btn.addEventListener('click', () => {
       state.detailTab = btn.dataset.dtab;
       state.detailPage = 1;
-      loadModelDetail();
+      document.querySelectorAll('#detail-tabs .seg-btn').forEach((b) => b.classList.toggle('active', b === btn));
+      void fetchModelDetail();
     });
   });
-
-  document.getElementById('btn-page-prev').addEventListener('click', () => {
-    if (state.detailPage > 1) {
-      state.detailPage -= 1;
-      loadModelDetail();
-    }
+  document.getElementById('btn-detail-prev').addEventListener('click', () => {
+    if (state.detailPage > 1) { state.detailPage -= 1; void fetchModelDetail(); }
+  });
+  document.getElementById('btn-detail-next').addEventListener('click', () => {
+    state.detailPage += 1; void fetchModelDetail();
   });
 
-  document.getElementById('btn-page-next').addEventListener('click', () => {
-    const maxP = state.modelDetail?.pagination?.totalPages || 1;
-    if (state.detailPage < maxP) {
-      state.detailPage += 1;
-      loadModelDetail();
-    }
-  });
+  const handleConvoClick = (e) => {
+    const item = e.target.closest('.rank-item[data-cid]');
+    if (!item) return;
+    state.selectedConversationId = item.dataset.cid;
+    switchTab('overview');
+    void fetchLive();
+  };
+  document.getElementById('convo-rank-list').addEventListener('click', handleConvoClick);
+  document.getElementById('detail-list').addEventListener('click', handleConvoClick);
+
+  document.getElementById('btn-refresh-quota').addEventListener('click', () => void fetchQuota({ force: true }));
+
+  // Listen for host conversation changes
+  if (window.sidecar && typeof window.sidecar.on === 'function') {
+    window.sidecar.on('conversation-change', (cid) => {
+      const prevHost = state.hostConversationId;
+      state.hostConversationId = cid || '';
+      if (!state.selectedConversationId || state.selectedConversationId === prevHost) {
+        state.selectedConversationId = state.hostConversationId;
+        void fetchLive();
+      }
+    });
+  }
 }
 
-// Start
-bindEvents();
-loadLive();
-
+initEvents();
+void fetchLive({ forceQuota: false });
 setInterval(() => {
-  if (!state.autoPoll || document.visibilityState !== 'visible') return;
-  if (state.activeTab === 'live') {
-    loadLive();
+  if (state.autoPoll && (state.activeTab === 'overview' || state.activeTab === 'calls')) {
+    void fetchLive({ forceQuota: false });
   }
 }, 2500);

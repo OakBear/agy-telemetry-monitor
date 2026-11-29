@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { BRAIN_DIRS, cleanUserContent, readSingleAnnotation } from './catalog.mjs';
+import { estimateTokenCost } from './pricing.mjs';
 
 const fileParseCache = new Map();
 
@@ -289,13 +290,21 @@ function resolveConversationTitle(cid, rec, titleLookup) {
   return title;
 }
 
-export async function readUsageStats({ preset = '7d', start = '', end = '', titleLookup = null } = {}) {
+export async function readUsageStats({
+  preset = '7d',
+  start = '',
+  end = '',
+  titleLookup = null,
+  projectLookup = null,
+} = {}) {
   const win = resolveTimeWindow({ preset, start, end });
   const records = await scanAllTranscripts();
 
   let totalInput = 0;
   let totalCacheRead = 0;
   let totalOutput = 0;
+  let totalCostUsd = 0;
+  let totalCacheSavedUsd = 0;
   let totalTurns = 0;
   let rootTurns = 0;
   let subagentTurns = 0;
@@ -307,6 +316,7 @@ export async function readUsageStats({ preset = '7d', start = '', end = '', titl
   let maxTs = 0;
 
   const modelMap = new Map();
+  const workspaceMap = new Map();
   const trendMap = new Map();
   const toolMap = new Map();
   const convoSummaries = [];
@@ -354,6 +364,8 @@ export async function readUsageStats({ preset = '7d', start = '', end = '', titl
     let convInput = 0;
     let convCache = 0;
     let convOutput = 0;
+    let convCostUsd = 0;
+    let convSavedUsd = 0;
     let convTurns = 0;
     let convLatestTs = 0;
     const convModelTokens = new Map();
@@ -367,9 +379,17 @@ export async function readUsageStats({ preset = '7d', start = '', end = '', titl
       if (ts > maxTs) maxTs = ts;
 
       const stepTotal = ev.inTok + ev.cacheTok + ev.outTok;
+      const { costUsd, cacheSavedUsd } = estimateTokenCost({
+        model: ev.modelLabel || ev.model,
+        inputTokens: ev.inTok,
+        cacheReadTokens: ev.cacheTok,
+        outputTokens: ev.outTok,
+      });
       totalInput += ev.inTok;
       totalCacheRead += ev.cacheTok;
       totalOutput += ev.outTok;
+      totalCostUsd += costUsd;
+      totalCacheSavedUsd += cacheSavedUsd;
       totalTurns += 1;
       totalToolCalls += ev.tools.length;
 
@@ -384,6 +404,8 @@ export async function readUsageStats({ preset = '7d', start = '', end = '', titl
       convInput += ev.inTok;
       convCache += ev.cacheTok;
       convOutput += ev.outTok;
+      convCostUsd += costUsd;
+      convSavedUsd += cacheSavedUsd;
       convTurns += 1;
       if (ts > convLatestTs) convLatestTs = ts;
       convModelTokens.set(ev.model, (convModelTokens.get(ev.model) || 0) + stepTotal);
@@ -400,6 +422,8 @@ export async function readUsageStats({ preset = '7d', start = '', end = '', titl
           cacheReadTokens: 0,
           outputTokens: 0,
           totalTokens: 0,
+          costUsd: 0,
+          cacheSavedUsd: 0,
           toolCalls: 0,
         };
         modelMap.set(ev.model, mEntry);
@@ -409,6 +433,8 @@ export async function readUsageStats({ preset = '7d', start = '', end = '', titl
       mEntry.cacheReadTokens += ev.cacheTok;
       mEntry.outputTokens += ev.outTok;
       mEntry.totalTokens += stepTotal;
+      mEntry.costUsd += costUsd;
+      mEntry.cacheSavedUsd += cacheSavedUsd;
       mEntry.toolCalls += ev.tools.length;
 
       for (const toolName of ev.tools) {
@@ -451,15 +477,44 @@ export async function readUsageStats({ preset = '7d', start = '', end = '', titl
         }
       }
       const title = resolveConversationTitle(rec.cid, rec, titleLookup);
+      const workspace = (projectLookup && projectLookup.get(rec.cid)) || '未分组工作区';
+      const convTotal = convInput + convCache + convOutput;
+      let wsEntry = workspaceMap.get(workspace);
+      if (!wsEntry) {
+        wsEntry = {
+          workspace,
+          conversations: 0,
+          turns: 0,
+          inputTokens: 0,
+          cacheReadTokens: 0,
+          outputTokens: 0,
+          totalTokens: 0,
+          costUsd: 0,
+          cacheSavedUsd: 0,
+        };
+        workspaceMap.set(workspace, wsEntry);
+      }
+      wsEntry.conversations += 1;
+      wsEntry.turns += convTurns;
+      wsEntry.inputTokens += convInput;
+      wsEntry.cacheReadTokens += convCache;
+      wsEntry.outputTokens += convOutput;
+      wsEntry.totalTokens += convTotal;
+      wsEntry.costUsd += convCostUsd;
+      wsEntry.cacheSavedUsd += convSavedUsd;
+
       convoSummaries.push({
         conversationId: rec.cid,
         title,
+        workspace,
         isSubagent: rec.isSubagent,
         turns: convTurns,
         inputTokens: convInput,
         cacheReadTokens: convCache,
         outputTokens: convOutput,
-        totalTokens: convInput + convCache + convOutput,
+        totalTokens: convTotal,
+        costUsd: Number(convCostUsd.toFixed(4)),
+        cacheSavedUsd: Number(convSavedUsd.toFixed(4)),
         cacheHitRate: convPrompt > 0 ? Number(((convCache / convPrompt) * 100).toFixed(1)) : 0,
         primaryModel: convModelLabels.get(primaryModel) || formatModelLabel(primaryModel),
         primaryFamily: detectModelFamily(primaryModel),
@@ -479,8 +534,24 @@ export async function readUsageStats({ preset = '7d', start = '', end = '', titl
       const mPrompt = m.inputTokens + m.cacheReadTokens;
       return {
         ...m,
+        costUsd: Number(m.costUsd.toFixed(4)),
+        cacheSavedUsd: Number(m.cacheSavedUsd.toFixed(4)),
         cacheHitRate: mPrompt > 0 ? Number(((m.cacheReadTokens / mPrompt) * 100).toFixed(1)) : 0,
         sharePercent: totalTokens > 0 ? Number(((m.totalTokens / totalTokens) * 100).toFixed(1)) : 0,
+      };
+    });
+
+  const byWorkspace = Array.from(workspaceMap.values())
+    .sort((a, b) => b.totalTokens - a.totalTokens)
+    .slice(0, 10)
+    .map((w) => {
+      const wp = w.inputTokens + w.cacheReadTokens;
+      return {
+        ...w,
+        costUsd: Number(w.costUsd.toFixed(4)),
+        cacheSavedUsd: Number(w.cacheSavedUsd.toFixed(4)),
+        cacheHitRate: wp > 0 ? Number(((w.cacheReadTokens / wp) * 100).toFixed(1)) : 0,
+        sharePercent: totalTokens > 0 ? Number(((w.totalTokens / totalTokens) * 100).toFixed(1)) : 0,
       };
     });
 
@@ -522,6 +593,8 @@ export async function readUsageStats({ preset = '7d', start = '', end = '', titl
       outputTokens: totalOutput,
       totalPromptTokens,
       cacheHitRate,
+      costUsd: Number(totalCostUsd.toFixed(4)),
+      cacheSavedUsd: Number(totalCacheSavedUsd.toFixed(4)),
       turns: totalTurns,
       rootTurns,
       subagentTurns,
@@ -532,6 +605,7 @@ export async function readUsageStats({ preset = '7d', start = '', end = '', titl
       avgTokensPerTurn: totalTurns > 0 ? Math.round(totalTokens / totalTurns) : 0,
     },
     byModel,
+    byWorkspace,
     trend: {
       granularity: isSingleDay ? 'hour' : 'day',
       buckets: displayTrend,

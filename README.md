@@ -6,20 +6,25 @@
 
 ## 核心功能
 
-### 1. 实时遥测（Live Telemetry）
-- **原生精度上下文窗口环（`K/M` 单位 + 自定义监控上限）**：直接只读解析 `~/.gemini/antigravity/conversations/<cid>.db` 的 `gen_metadata.data` 与 `steps.metadata` Protobuf，以直观的 `K/M` 单位展示 `used / limit`、历史峰值与剩余可用 Token；支持在面板右上角点击自定义监控上限（例如将上限设为 `300K` 或恢复模型原生上限），自动识别 `/compact`（`CHECKPOINT`, `step_type = 23`）压缩事件并标记「已压缩」。
-- **生成速度与延迟监控**：实时展示综合速率（`overall tok/s`）、流式速率（`stream tok/s`）、首字延迟（`TTFT`）、本轮输出 Token 数，以及思考 Token / 可见输出 Token 拆分。
-- **逐轮趋势图与带时间戳明细表**：支持在上下文用量、生成速度、缓存命中率、TTFT 四个维度间切换，配合带 `HH:MM:SS` 时间戳的紧凑逐轮明细表，直观定位长对话衰减或缓存未命中轮次。
-- **自动跟随当前会话 + 任意历史会话切换**：默认绑定当前对话（`window.sidecar.conversationId`），也可通过顶部下拉框切换查看任意近期会话。
+### 1. 极简概览首页（Overview）
+默认首页仅保留 5 项最高频核心指标，零视觉冗余：
+- **上下文窗口**：直接只读解析 `~/.gemini/antigravity/conversations/<cid>.db` 的 `gen_metadata.data` 与 `steps.metadata` Protobuf，以 `K/M` 单位展示精确 `used / limit`、历史峰值与剩余可用 Token；支持右上角自定义监控上限（或恢复模型原生上限），自动识别 `/compact`（`CHECKPOINT`, `step_type = 23`）并标记「已压缩」。
+- **10 类上下文构成**：直接解码原生 `contextWindowMetadata.tokenBreakdown` Protobuf，以分段占比条拆解用户输入、模型回复、工具结果、系统工具、MCP 工具、系统提示词、用户规则、Skills、子代理与压缩摘要。
+- **缓存命中**：同屏展示本轮命中率、会话累计命中率、本轮缓存读取量与新输入量。
+- **内联额度条**：无需切页即可在首页直接查看各模型额度池的 5 小时窗口、周剩余百分比与重置倒计时。
+- **最近步骤时间戳**：紧凑展示最近 6 步的 `HH:MM:SS` 时间戳、上下文、缓存、速度与 TTFT。
 
-### 2. 用量与缓存分析（Analytics & Cache）
-- **多时间维度统计**：支持 `今日`、`近 7 天`、`近 30 天`、`全部` 与 `自定义日期区间`。
-- **缓存命中率与 Token 结构**：展示总消耗、缓存命中率、缓存读取量、新输入 / 输出比、主会话 vs 子代理/Swarm 占比，以及按小时（单日）或按天（多日）堆叠趋势柱图。
-- **精准模型归因**：同时解析 `transcript.jsonl` 中的 `model` 字段及 `<USER_SETTINGS_CHANGE>` 模型切换记录，准确拆分各模型的消耗与缓存率，支持点击模型下钻查看分页调用明细与按对话汇总。
-- **高频工具 & 高消耗对话排行**：支持一键点击查看任意对话的实时遥测或直接跳转打开对话（`window.sidecar.ui.toggleConversation`）。
+### 2. 调用明细与诊断（Calls & Diagnostics）
+- 4 维度逐轮趋势图（上下文 / 速度 / 缓存 / TTFT）、单会话费用与缓存节省估算。
+- 快捷诊断筛选（`全部` / `慢首字 >5s` / `低缓存 <50%` / `高上下文 >60%` / `已压缩`）与全列点击排序。
 
-### 3. 额度池监控（Quota Pools）
-- 通过本地 Language Server RPC（`RetrieveUserQuotaSummary`）读取全部模型额度池（如 `Gemini Models`、`Claude and GPT models`）的 **5 小时滑动窗口** 与 **周额度池** 剩余百分比及重置倒计时。
+### 3. 用量与分析（Analytics）
+- 支持 `今日`、`7天`、`30天`、`全部` 与 `自定义日期区间`。
+- 展示总消耗、缓存命中率、**预估费用与缓存节省（USD）**、按小时/按天趋势柱图、模型分布（点击下钻）、**项目工作区归因**、高消耗会话与高频工具排行。
+- 支持一键复制 **Markdown 汇总报告** 与下载 **CSV 报表**（零外部依赖）。
+
+### 4. 额度池详情（Quota Pools）
+- 通过本地 Language Server RPC（`RetrieveUserQuotaSummary`）读取全部模型额度池的 **5 小时滑动窗口** 与 **周额度池** 剩余百分比及重置倒计时。
 
 ## 技术亮点
 

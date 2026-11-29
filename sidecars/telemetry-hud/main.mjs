@@ -101,11 +101,17 @@ app.api(
     const preset = String(params?.preset || '7d');
     const start = String(params?.start || '');
     const end = String(params?.end || '');
-    const [{ titleLookup }, quota] = await Promise.all([
+    const [{ conversations, titleLookup }, quota] = await Promise.all([
       loadConversationCatalog(),
       readQuotaSummary(),
     ]);
-    const stats = await readUsageStats({ preset, start, end, titleLookup });
+    const projectLookup = new Map();
+    for (const c of conversations) {
+      if (c.conversationId && c.projectName) {
+        projectLookup.set(c.conversationId, c.projectName);
+      }
+    }
+    const stats = await readUsageStats({ preset, start, end, titleLookup, projectLookup });
     return { stats, quota };
   },
   'GET'
