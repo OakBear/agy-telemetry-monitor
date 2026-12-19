@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
+import { recordQuotaSnapshot } from './quota-history.mjs';
 
 const DAEMON_DIR = path.join(os.homedir(), '.gemini', 'antigravity', 'daemon');
 
@@ -190,8 +191,14 @@ export function normalizeQuotaSummary(rpcJson) {
   };
 }
 
-export async function readQuotaSummary({ force = false } = {}) {
-  if (!force && cachedQuota && Date.now() - cachedQuotaAt < 15000) {
+export async function readQuotaSummary({
+  force = false,
+  maxAgeMs = 15000,
+  record = true,
+  minRecordIntervalMs = 25000,
+  forceRecord = false,
+} = {}) {
+  if (!force && cachedQuota && Date.now() - cachedQuotaAt < maxAgeMs) {
     return cachedQuota;
   }
   const endpoints = listCandidateEndpoints();
@@ -203,6 +210,13 @@ export async function readQuotaSummary({ force = false } = {}) {
         cachedEndpoint = ep;
         cachedQuota = parsed;
         cachedQuotaAt = Date.now();
+        if (record) {
+          try {
+            recordQuotaSnapshot(parsed, { minIntervalMs: minRecordIntervalMs, force: forceRecord });
+          } catch {
+            /* ignore history write failure */
+          }
+        }
         return parsed;
       }
     } catch {

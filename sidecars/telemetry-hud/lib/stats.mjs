@@ -788,3 +788,220 @@ export async function readModelDetailStats({
     items,
   };
 }
+
+export async function readHourlyStats({ hours = 24, mode = '' } = {}) {
+  const safeMode = String(mode || '').toLowerCase();
+  const now = new Date();
+  const nowMs = Date.now();
+  let granularity = 'hour';
+  let safeHours = Math.max(6, Math.min(72, Math.round(Number(hours) || 24)));
+  let startMs = 0;
+  let endMs = nowMs;
+
+  if (safeMode === 'today') {
+    const todayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 0, 0, 0, 0).getTime();
+    startMs = todayStart;
+    safeHours = Math.max(1, now.getHours() + 1);
+  } else if (safeMode === '7d') {
+    granularity = 'day';
+    const todayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 0, 0, 0, 0).getTime();
+    startMs = todayStart - 6 * 86400000;
+    safeHours = 7 * 24;
+  } else if (safeMode === '6h' || safeMode === '12h' || safeMode === '24h' || safeMode === '48h') {
+    safeHours = Number(safeMode.replace('h', ''));
+    const currentHourStart = new Date(
+      now.getFullYear(),
+      now.getMonth(),
+      now.getDate(),
+      now.getHours(),
+      0,
+      0,
+      0
+    ).getTime();
+    startMs = currentHourStart - (safeHours - 1) * 3600000;
+  } else {
+    const currentHourStart = new Date(
+      now.getFullYear(),
+      now.getMonth(),
+      now.getDate(),
+      now.getHours(),
+      0,
+      0,
+      0
+    ).getTime();
+    startMs = currentHourStart - (safeHours - 1) * 3600000;
+  }
+
+  const bucketMap = new Map();
+  if (granularity === 'day') {
+    for (let i = 0; i < 7; i++) {
+      const t = startMs + i * 86400000;
+      const dateStr = formatLocalDate(t);
+      bucketMap.set(dateStr, {
+        key: dateStr,
+        hourStartMs: t,
+        date: dateStr.slice(5),
+        label: dateStr.slice(5),
+        inputTokens: 0,
+        cacheReadTokens: 0,
+        outputTokens: 0,
+        nonCacheTokens: 0,
+        totalTokens: 0,
+        turns: 0,
+        costUsd: 0,
+        cacheSavedUsd: 0,
+        cacheHitRate: 0,
+      });
+    }
+  } else {
+    for (let i = 0; i < safeHours; i++) {
+      const t = startMs + i * 3600000;
+      const d = new Date(t);
+      const dateStr = formatLocalDate(t);
+      const hh = String(d.getHours()).padStart(2, '0');
+      const key = `${dateStr} ${hh}:00`;
+      bucketMap.set(key, {
+        key,
+        hourStartMs: t,
+        date: dateStr.slice(5),
+        label: `${hh}:00`,
+        inputTokens: 0,
+        cacheReadTokens: 0,
+        outputTokens: 0,
+        nonCacheTokens: 0,
+        totalTokens: 0,
+        turns: 0,
+        costUsd: 0,
+        cacheSavedUsd: 0,
+        cacheHitRate: 0,
+      });
+    }
+  }
+
+  const records = await scanAllTranscripts();
+  const modelMap = new Map();
+
+  let totalInput = 0;
+  let totalCacheRead = 0;
+  let totalOutput = 0;
+  let totalCostUsd = 0;
+  let totalCacheSavedUsd = 0;
+  let totalTurns = 0;
+
+  for (const rec of records) {
+    for (const ev of rec.events) {
+      const ts = ev.tsMs || rec.mtimeMs;
+      if (ts < startMs || ts > endMs) continue;
+
+      const d = new Date(ts);
+      const dateStr = formatLocalDate(ts);
+      const hh = String(d.getHours()).padStart(2, '0');
+      const key = granularity === 'day' ? dateStr : `${dateStr} ${hh}:00`;
+      const bucket = bucketMap.get(key);
+      if (!bucket) continue;
+
+      const nonCache = ev.inTok + ev.outTok;
+      const stepTotal = nonCache + ev.cacheTok;
+      const { costUsd, cacheSavedUsd } = estimateTokenCost({
+        model: ev.modelLabel || ev.model,
+        inputTokens: ev.inTok,
+        cacheReadTokens: ev.cacheTok,
+        outputTokens: ev.outTok,
+      });
+
+      bucket.inputTokens += ev.inTok;
+      bucket.cacheReadTokens += ev.cacheTok;
+      bucket.outputTokens += ev.outTok;
+      bucket.nonCacheTokens += nonCache;
+      bucket.totalTokens += stepTotal;
+      bucket.turns += 1;
+      bucket.costUsd += costUsd;
+      bucket.cacheSavedUsd += cacheSavedUsd;
+
+      totalInput += ev.inTok;
+      totalCacheRead += ev.cacheTok;
+      totalOutput += ev.outTok;
+      totalCostUsd += costUsd;
+      totalCacheSavedUsd += cacheSavedUsd;
+      totalTurns += 1;
+
+      let mEntry = modelMap.get(ev.model);
+      if (!mEntry) {
+        mEntry = {
+          model: ev.model,
+          label: ev.modelLabel,
+          family: detectModelFamily(ev.model),
+          totalTokens: 0,
+          nonCacheTokens: 0,
+          turns: 0,
+          costUsd: 0,
+        };
+        modelMap.set(ev.model, mEntry);
+      }
+      mEntry.totalTokens += stepTotal;
+      mEntry.nonCacheTokens += nonCache;
+      mEntry.turns += 1;
+      mEntry.costUsd += costUsd;
+    }
+  }
+
+  let peakHour = null;
+  const buckets = Array.from(bucketMap.values()).map((b) => {
+    const prompt = b.inputTokens + b.cacheReadTokens;
+    const out = {
+      ...b,
+      costUsd: Number(b.costUsd.toFixed(4)),
+      cacheSavedUsd: Number(b.cacheSavedUsd.toFixed(4)),
+      cacheHitRate: prompt > 0 ? Number(((b.cacheReadTokens / prompt) * 100).toFixed(1)) : 0,
+    };
+    if (!peakHour || out.totalTokens > peakHour.totalTokens) {
+      peakHour = out;
+    }
+    return out;
+  });
+
+  const totalTokens = totalInput + totalCacheRead + totalOutput;
+  const totalNonCache = totalInput + totalOutput;
+  const totalPrompt = totalInput + totalCacheRead;
+  const elapsedHours = Math.max(1, (endMs - startMs) / 3600000);
+  const byModel = Array.from(modelMap.values())
+    .sort((a, b) => b.totalTokens - a.totalTokens)
+    .slice(0, 6)
+    .map((m) => ({
+      ...m,
+      costUsd: Number(m.costUsd.toFixed(4)),
+      sharePercent: totalTokens > 0 ? Number(((m.totalTokens / totalTokens) * 100).toFixed(1)) : 0,
+    }));
+
+  return {
+    mode: safeMode || `${safeHours}h`,
+    granularity,
+    hours: safeHours,
+    startMs,
+    endMs,
+    summary: {
+      totalTokens,
+      inputTokens: totalInput,
+      cacheReadTokens: totalCacheRead,
+      outputTokens: totalOutput,
+      nonCacheTokens: totalNonCache,
+      nonCacheSharePercent: totalTokens > 0 ? Number(((totalNonCache / totalTokens) * 100).toFixed(1)) : 0,
+      turns: totalTurns,
+      costUsd: Number(totalCostUsd.toFixed(4)),
+      cacheSavedUsd: Number(totalCacheSavedUsd.toFixed(4)),
+      cacheHitRate: totalPrompt > 0 ? Number(((totalCacheRead / totalPrompt) * 100).toFixed(1)) : 0,
+      avgTokensPerHour: Math.round(totalTokens / elapsedHours),
+      avgNonCachePerHour: Math.round(totalNonCache / elapsedHours),
+      avgCostPerHour: Number((totalCostUsd / elapsedHours).toFixed(4)),
+      avgTurnsPerHour: Number((totalTurns / elapsedHours).toFixed(1)),
+      peakHourKey: peakHour && peakHour.totalTokens > 0 ? peakHour.key : '',
+      peakHourLabel: peakHour && peakHour.totalTokens > 0 ? peakHour.label : '--',
+      peakTotalTokens: peakHour ? peakHour.totalTokens : 0,
+      peakCostUsd: peakHour ? peakHour.costUsd : 0,
+      peakTurns: peakHour ? peakHour.turns : 0,
+    },
+    buckets,
+    byModel,
+    updatedAt: Date.now(),
+  };
+}

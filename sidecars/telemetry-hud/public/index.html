@@ -50,40 +50,46 @@
         </div>
 
         <div id="live-body" class="stack">
-          <!-- 1. Context Window -->
-          <div class="card">
-            <div class="card-head">
-              <span class="card-label">上下文窗口</span>
-              <div class="head-right">
+          <!-- 1. Compact Context Window -->
+          <div class="card ctx-compact-card">
+            <div class="ctx-compact-top">
+              <div class="ctx-compact-left">
+                <span class="card-label">上下文</span>
                 <span class="tag tag-compact" id="ctx-compacted-tag" hidden>已压缩</span>
+                <span class="ctx-main-val ctx-sm">
+                  <span class="ctx-used" id="ctx-used-k">0K</span>
+                  <span class="ctx-sep">/</span>
+                  <span class="ctx-limit" id="ctx-limit-k">512K</span>
+                </span>
+              </div>
+              <div class="ctx-compact-right">
+                <span class="muted-xs mono" id="ctx-peak-rem">峰 0K · 余 512K</span>
+                <span class="ctx-pct-badge" id="ctx-pct-badge">0%</span>
               </div>
             </div>
-            <div class="ctx-primary-row">
-              <div class="ctx-main-val">
-                <span class="ctx-used" id="ctx-used-k">0K</span>
-                <span class="ctx-sep">/</span>
-                <span class="ctx-limit" id="ctx-limit-k">512K</span>
-              </div>
-              <span class="ctx-pct-badge" id="ctx-pct-badge">0%</span>
-            </div>
-            <div class="bar-track lg">
+            <div class="bar-track" style="margin-top:5px;">
               <div class="bar-fill" id="ctx-bar-fill" style="width: 0%"></div>
-            </div>
-            <div class="meta-foot">
-              <span>峰值 <b id="ctx-peak">0K</b></span>
-              <span id="ctx-remaining">余 512K</span>
             </div>
           </div>
 
-          <!-- 2. Inline Quota Strip -->
-          <div class="card clickable-card" id="home-quota-card" title="点击查看额度池详情">
-            <div class="card-head">
-              <span class="card-label">额度</span>
+          <!-- 2. Quota Trend Chart (replaces inline quota bars) -->
+          <div class="card clickable-card" id="home-quota-card" title="点击查看完整额度走势、采样设置与用量面板">
+            <div class="card-head" style="margin-bottom:4px;">
+              <div class="head-right">
+                <span class="card-label">额度走势</span>
+                <div class="seg-tabs" id="home-quota-axis-tabs">
+                  <button type="button" class="seg-btn active" data-haxis="auto">近期</button>
+                  <button type="button" class="seg-btn" data-haxis="weekCycle">周周期</button>
+                </div>
+              </div>
               <span class="muted-xs" id="home-quota-hint">详情 →</span>
             </div>
-            <div class="home-quota-list" id="home-quota-list">
-              <div class="muted-xs">读取额度中…</div>
+            <div class="quota-chip-strip" id="home-quota-chips" style="margin-bottom:4px;"></div>
+            <div class="quota-chart-wrap" id="home-quota-trend-wrap">
+              <div id="home-quota-trend-chart" class="home-quota-trend-chart"></div>
+              <div id="home-quota-trend-tooltip" class="chart-tooltip" hidden></div>
             </div>
+            <div id="home-quota-trend-legend" class="qt-legend" style="margin-top:3px;"></div>
           </div>
 
           <!-- 3. Recent Steps with Timestamps -->
@@ -109,7 +115,19 @@
             </div>
           </div>
 
-          <!-- 4. Context Breakdown (10-category stacked bar, at bottom) -->
+          <!-- 4. Cache Hit Rate Trend (below Recent Steps, above Context Breakdown) -->
+          <div class="card" id="home-cache-trend-card">
+            <div class="card-head" style="margin-bottom:4px;">
+              <span class="card-label">缓存命中率走势</span>
+              <span class="muted-xs mono" id="home-cache-trend-meta">--</span>
+            </div>
+            <div class="quota-chart-wrap" id="home-cache-trend-wrap">
+              <div id="home-cache-trend-chart" class="home-cache-trend-chart"></div>
+              <div id="home-cache-trend-tooltip" class="chart-tooltip" hidden></div>
+            </div>
+          </div>
+
+          <!-- 5. Context Breakdown (10-category stacked bar, at bottom) -->
           <div class="card" id="breakdown-card">
             <div class="card-head">
               <span class="card-label">上下文构成</span>
@@ -299,15 +317,201 @@
         </div>
       </section>
 
-      <!-- TAB 4: QUOTA POOLS -->
+      <!-- TAB 4: QUOTA TREND, SAMPLING SETTINGS & MAGPIE-STYLE USAGE -->
       <section id="tab-quota" class="tab-panel">
-        <div class="card">
-          <div class="card-head">
-            <span class="card-label">模型额度池</span>
-            <button type="button" class="mini-btn" id="btn-refresh-quota">刷新额度</button>
+        <div class="stack">
+          <!-- Compact status & controls bar (no bulky quota pool cards) -->
+          <div class="card compact-card">
+            <div class="card-head wrap-head" style="margin-bottom:6px;">
+              <div class="head-right">
+                <span class="card-label">额度走势与用量</span>
+                <span class="mode-badge" id="quota-mode-badge">● 活跃 · 1m</span>
+              </div>
+              <div class="head-right wrap-right">
+                <span class="quota-countdown" id="quota-countdown">--</span>
+                <button type="button" class="mini-btn" id="btn-toggle-qsettings" title="展开/收起采样频率与存储设置">⚙ 采样设置</button>
+                <button type="button" class="mini-btn" id="btn-refresh-quota">立即采样</button>
+              </div>
+            </div>
+            <div id="quota-chip-strip" class="quota-chip-strip">
+              <span class="muted-xs">读取额度中…</span>
+            </div>
+            <div class="muted-xs" id="quota-meta-line" style="margin-top:4px;">通过本地 Language Server RPC 读取</div>
           </div>
-          <div class="muted-xs" id="quota-meta-line" style="margin-bottom: 10px;">通过本地 Language Server RPC 读取</div>
-          <div id="quota-pools-list" class="quota-list"></div>
+
+          <!-- Expandable Sampling Frequency & Local Storage Settings -->
+          <div class="card settings-card" id="quota-settings-panel" hidden>
+            <div class="card-head">
+              <span class="card-label">采样频率与本地存储设置</span>
+              <label class="switch-inline">
+                <input type="checkbox" id="qs-enabled" checked />
+                <span>启用后台采样</span>
+              </label>
+            </div>
+            <div class="settings-grid">
+              <div class="set-row">
+                <span class="set-lbl">使用时（活跃）</span>
+                <div class="seg-tabs" id="qs-active-tabs">
+                  <button type="button" class="seg-btn" data-val="30">30s</button>
+                  <button type="button" class="seg-btn" data-val="60">1m</button>
+                  <button type="button" class="seg-btn" data-val="120">2m</button>
+                  <button type="button" class="seg-btn" data-val="300">5m</button>
+                </div>
+              </div>
+              <div class="set-row">
+                <span class="set-lbl">不用时（空闲）</span>
+                <div class="seg-tabs" id="qs-idle-tabs">
+                  <button type="button" class="seg-btn" data-val="300">5m</button>
+                  <button type="button" class="seg-btn" data-val="900">15m</button>
+                  <button type="button" class="seg-btn" data-val="1800">30m</button>
+                  <button type="button" class="seg-btn" data-val="3600">1h</button>
+                  <button type="button" class="seg-btn" data-val="0">暂停</button>
+                </div>
+              </div>
+              <div class="set-row">
+                <span class="set-lbl">空闲判定阈值</span>
+                <div class="seg-tabs" id="qs-threshold-tabs">
+                  <button type="button" class="seg-btn" data-val="3">3m</button>
+                  <button type="button" class="seg-btn" data-val="5">5m</button>
+                  <button type="button" class="seg-btn" data-val="10">10m</button>
+                  <button type="button" class="seg-btn" data-val="15">15m</button>
+                  <button type="button" class="seg-btn" data-val="30">30m</button>
+                </div>
+              </div>
+              <div class="set-row">
+                <span class="set-lbl">本地保留天数</span>
+                <div class="seg-tabs" id="qs-retention-tabs">
+                  <button type="button" class="seg-btn" data-val="7">7天</button>
+                  <button type="button" class="seg-btn" data-val="14">14天</button>
+                  <button type="button" class="seg-btn" data-val="30">30天</button>
+                  <button type="button" class="seg-btn" data-val="90">90天</button>
+                </div>
+              </div>
+            </div>
+            <label class="checkbox-row">
+              <input type="checkbox" id="qs-passive-only" checked />
+              <span>被动采样（推荐：不启动后台主动定时请求，仅在页面查看/刷新额度时按最小间隔顺带记录）</span>
+            </label>
+            <label class="checkbox-row">
+              <input type="checkbox" id="qs-on-change" />
+              <span>仅在额度变化时写入（未变化时最多每 1 小时记 1 次心跳，节省磁盘）</span>
+            </label>
+            <div class="storage-info" id="qs-storage-info">
+              本地文件：--
+            </div>
+            <div class="muted-xs" style="margin-bottom:7px;">说明：每小时 Token 使用量、缓存命中率与预估费用均由本地 <code>transcript.jsonl</code> / SQLite 计算，不消耗网络或 RPC。</div>
+            <div class="settings-actions">
+              <button type="button" class="mini-btn" id="btn-export-qcsv">导出 CSV</button>
+              <button type="button" class="mini-btn" id="btn-export-qjsonl">导出 JSONL</button>
+              <button type="button" class="mini-btn danger-btn" id="btn-clear-qhist">清空历史</button>
+            </div>
+          </div>
+
+          <div class="quota-split-grid">
+            <!-- Left: Quota Trend Chart -->
+            <div class="card">
+              <div class="card-head wrap-head">
+                <span class="card-label">额度走势图</span>
+                <div class="head-right wrap-right">
+                  <div class="seg-tabs" id="quota-group-tabs">
+                    <button type="button" class="seg-btn active" data-qgrp="gemini">Gemini</button>
+                    <button type="button" class="seg-btn" data-qgrp="all">全部</button>
+                  </div>
+                  <div class="seg-tabs" id="quota-window-tabs">
+                    <button type="button" class="seg-btn active" data-qwin="5h">5h</button>
+                    <button type="button" class="seg-btn" data-qwin="weekly">周</button>
+                    <button type="button" class="seg-btn" data-qwin="both">全部</button>
+                  </div>
+                  <div class="seg-tabs" id="quota-range-tabs">
+                    <button type="button" class="seg-btn" data-qrange="1h">1h</button>
+                    <button type="button" class="seg-btn" data-qrange="6h">6h</button>
+                    <button type="button" class="seg-btn active" data-qrange="24h">24h</button>
+                    <button type="button" class="seg-btn" data-qrange="7d">7d</button>
+                    <button type="button" class="seg-btn" data-qrange="weekCycle" title="按当前 7 天周周期完整横轴绘制，并叠加标准匀速消耗虚线">周周期</button>
+                  </div>
+                </div>
+              </div>
+              <div class="quota-chart-wrap" id="quota-trend-wrap">
+                <div id="quota-trend-chart" class="quota-trend-chart"></div>
+                <div id="quota-trend-tooltip" class="chart-tooltip" hidden></div>
+              </div>
+              <div id="quota-trend-legend" class="qt-legend"></div>
+            </div>
+
+            <!-- Right: MagPie-style Usage Panel -->
+            <div class="card">
+              <div class="card-head wrap-head">
+                <span class="card-label" id="hourly-card-title">用量走势（类 MagPie）</span>
+                <div class="head-right wrap-right">
+                  <div class="seg-tabs" id="hourly-mode-tabs">
+                    <button type="button" class="seg-btn" data-hmode="6h">6h</button>
+                    <button type="button" class="seg-btn" data-hmode="12h">12h</button>
+                    <button type="button" class="seg-btn active" data-hmode="24h">24h</button>
+                    <button type="button" class="seg-btn" data-hmode="48h">48h</button>
+                    <button type="button" class="seg-btn" data-hmode="today">今日</button>
+                    <button type="button" class="seg-btn" data-hmode="7d">7天</button>
+                  </div>
+                  <button type="button" class="mini-btn" id="btn-export-hcsv" title="导出当前窗口用量 CSV">CSV</button>
+                </div>
+              </div>
+              <div class="hourly-sub-toolbar">
+                <div class="seg-tabs" id="hourly-metric-tabs">
+                  <button type="button" class="seg-btn active" data-hmetric="total">总量</button>
+                  <button type="button" class="seg-btn" data-hmetric="nonCache">新+出</button>
+                  <button type="button" class="seg-btn" data-hmetric="cost">费用</button>
+                  <button type="button" class="seg-btn" data-hmetric="turns">轮次</button>
+                </div>
+                <span class="muted-xs" id="hk-peak">峰值 --</span>
+              </div>
+              <div class="hourly-kpi-row">
+                <div class="hk-pill">
+                  <span class="hk-lbl">总 Token</span>
+                  <span class="hk-val" id="hk-total">--</span>
+                  <span class="hk-sub" id="hk-avg-tok">--/h</span>
+                </div>
+                <div class="hk-pill">
+                  <span class="hk-lbl">新+出</span>
+                  <span class="hk-val" id="hk-noncache">--</span>
+                  <span class="hk-sub" id="hk-noncache-pct">占 --%</span>
+                </div>
+                <div class="hk-pill">
+                  <span class="hk-lbl">缓存命中</span>
+                  <span class="hk-val ok" id="hk-cache">--</span>
+                  <span class="hk-sub ok" id="hk-saved">省 --</span>
+                </div>
+                <div class="hk-pill">
+                  <span class="hk-lbl">预估费用</span>
+                  <span class="hk-val" id="hk-cost">--</span>
+                  <span class="hk-sub" id="hk-avg-cost">--/h</span>
+                </div>
+              </div>
+              <div class="hourly-chart-wrap" id="hourly-chart-wrap">
+                <div id="hourly-bar-chart" class="hourly-bar-chart"></div>
+                <div id="hourly-tooltip" class="chart-tooltip" hidden></div>
+              </div>
+              <div class="hourly-legend">
+                <span class="hl-item"><span class="seg-dot" style="background:var(--blue)"></span>缓存读</span>
+                <span class="hl-item"><span class="seg-dot" style="background:var(--warn)"></span>新输入</span>
+                <span class="hl-item"><span class="seg-dot" style="background:var(--purple)"></span>输出</span>
+              </div>
+              <div id="hourly-models-strip" class="hourly-models-strip"></div>
+              <div class="table-wrap" style="max-height: 150px; margin-top: 6px;">
+                <table class="turns-table">
+                  <thead>
+                    <tr>
+                      <th>时段</th>
+                      <th>新输入</th>
+                      <th>缓存读</th>
+                      <th>输出</th>
+                      <th>轮次</th>
+                      <th>费用</th>
+                    </tr>
+                  </thead>
+                  <tbody id="hourly-tbody"></tbody>
+                </table>
+              </div>
+            </div>
+          </div>
         </div>
       </section>
     </main>
